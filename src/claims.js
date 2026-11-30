@@ -14,6 +14,7 @@ export const CLAIM_RULES = [
   { kind: '日记', re: /日记/, neg: /(不写日记|没写日记|日记里没有)/ },
   { kind: '说说', re: /(发到空间|发说说|发了说说)/, neg: /(没发|发不出)/ },
   { kind: '发给你', re: /(发给你了|发出去了|发你了)/, neg: /(没发|发不出)/ },
+  { kind: '改自己', re: /(改了自己|写进自己|划掉了|删掉了)/, neg: /(没划|没改|划不掉)/ },
 ];
 
 export function claimsOf(text) {

@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { PYTHON: PY } = require('./paths');
+const artifacts = require('./artifacts');
 const PKG = path.dirname(__dirname);   // 包根目录
 
 const DIR = path.join(PKG, 'roles');
@@ -59,6 +60,7 @@ function appendSelf(text) {
     fs.writeFileSync(SELF, '# 她自己的话\n\n她自己写的，关于她是谁。\n', 'utf8');
   }
   fs.appendFileSync(SELF, block, 'utf8');
+  artifacts.record('self', 'write', SELF, String(text).slice(0, 60));
   return stamp;
 }
 
@@ -72,6 +74,7 @@ function appendDrop(target, note) {
   try { arr = JSON.parse(fs.readFileSync(DROPS, 'utf8')); } catch { arr = []; }
   arr.push({ target: String(target).trim(), note: String(note || '').trim(), at: new Date().toISOString() });
   fs.writeFileSync(DROPS, JSON.stringify(arr, null, 1), 'utf8');
+  artifacts.record('self', 'drop', DROPS, String(target).slice(0, 60));
   return arr.length;
 }
 

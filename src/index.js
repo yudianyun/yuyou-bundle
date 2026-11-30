@@ -592,7 +592,10 @@ function startSelfApi() {
         if (!key || !text) return json({ ok: false, error: 'key 和 text 都要' }, 400);
         const r = await onebot.send(key, String(text), quote || null);
         const mid = r?.data?.message_id;
-        if (mid) sentLog.push({ id: String(mid), text: String(text), at: Date.now(), key });
+        if (mid) {
+          sentLog.push({ id: String(mid), text: String(text), at: Date.now(), key });
+          artifactsMod.record('qq', 'send', key, String(text).slice(0, 40));
+        }
         log(`[tool-send] ${key}: ${String(text).slice(0, 40)}`);
         // 发出去的话要能听懂：太短或者没有来由，让她自己补一句上下文
         void selfSupplement(key, String(text)).catch(() => {});

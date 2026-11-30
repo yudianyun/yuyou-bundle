@@ -75,7 +75,7 @@ function verify(rec) {
       if (st.size < 500) return { ok: false, reason: '图片只有 ' + st.size + ' 字节' };
       return { ok: true };
     }
-    if (kind === 'diary/write' || kind === 'memory/append') {
+    if (kind === 'diary/write' || kind === 'memory/append' || kind === 'self/write' || kind === 'self/drop') {
       if (!fs.existsSync(rec.ref)) return { ok: false, reason: '文件不在了：' + rec.ref };
       const txt = fs.readFileSync(rec.ref, 'utf8');
       const probe = String(rec.detail || '').slice(0, 12);
