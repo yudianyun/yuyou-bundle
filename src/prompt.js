@@ -48,12 +48,18 @@ export class PromptBuilder {
       const rows = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => {
         try { return JSON.parse(l); } catch { return null; }
       }).filter(Boolean);
+      // 轮换：同一会话里也别老是那一条（原来用 sessionSeed 做哈希，一个会话内永远是同一条）
+      const used = new Set(this._recentTopics || []);
       const pick = (who) => {
         const pool = rows.filter((r) => r.who === who && r.text);
         if (!pool.length) return '';
-        let h = 0;
-        for (const ch of `${seed}|${who}`) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-        return String(pool[h % pool.length].text).slice(0, 80);
+        const fresh = pool.filter((r) => !used.has(r.text));
+        const arr = fresh.length ? fresh : pool;
+        const slice = Math.floor(Date.now() / 600000);
+        const t = String(arr[(slice + who.length) % arr.length].text).slice(0, 80);
+        used.add(t);
+        this._recentTopics = [...used].slice(-10);
+        return t;
       };
       const chat = pick('想聊');
       const ask = pick('想问');
@@ -239,7 +245,7 @@ export class PromptBuilder {
     return lines.filter(Boolean);
   }
 
-  build({ key, messages, lastIncomingAt, snapshot, recentSelfTexts = [], sessionSeed = 0 }) {
+  build({ key, messages, lastIncomingAt, snapshot, recentSelfTexts = [], sessionSeed = 0, proactive = false }) {
     this.sessionSeed = sessionSeed;
     const parts = [];
     const persona = this.personaText(`${key}|${this.sessionSeed || 0}`);
@@ -260,9 +266,12 @@ export class PromptBuilder {
     const memory = dedupedMem;
     if (memory) parts.push(`【你记得的】\n${memory}`);
 
-    // 对方问得很空（"在干嘛""聊点什么""你最近在想什么"），把她心里搁着的事带出来
+    // 自己先开口，或者对方问得很空，都把她心里搁着的事带出来
+    if (proactive) {
+      parts.push('【这次是你先开口】\n这会儿没人找你说话，是你自己想说。想说什么就说，只说一句也行。');
+    }
     const lastText = String(messages.filter((m) => !m.isSelf).slice(-1)[0]?.text || '');
-    if (lastText.length <= 12) {
+    if (proactive || lastText.length <= 12) {
       const pending = this.pendingThoughts(`${key}|${this.sessionSeed || 0}`);
       if (pending) {
         const lines = [];

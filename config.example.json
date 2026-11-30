@@ -48,17 +48,17 @@
     "memoryWrite": true,
     "quoteRate": 0.2,
     "proactiveDefaults": {
-      "probability": 0.15,
-      "idleMinutes": 45
+      "probability": 0.1,
+      "idleMinutes": 90
     },
     "proactiveByPerson": {
-      "100000002": {
-        "probability": 0.55,
-        "idleMinutes": 25
+      "1591109620": {
+        "probability": 0.25,
+        "idleMinutes": 60
       },
-      "100000001": {
-        "probability": 0.07,
-        "idleMinutes": 90
+      "1286066542": {
+        "probability": 0.05,
+        "idleMinutes": 180
       }
     }
   },

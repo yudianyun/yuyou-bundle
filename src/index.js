@@ -229,6 +229,7 @@ async function reactInner(key, opts = {}) {
     snapshot: snap,
     recentSelfTexts: conv.messages.filter((m) => m.isSelf).map((m) => m.text).slice(-8),
     sessionSeed: conv.sessionAt || 1,
+    proactive: Boolean(opts.proactive),
   });
 
   let finalPrompt = promptText;
@@ -853,7 +854,14 @@ function scheduleProactive() {
         roll -= c.weight;
         if (roll <= 0) { pick = c; break; }
       }
-      log(`[proactive] ${pick.key} 闲了 ${Math.round(pick.idle / 60000)} 分钟（权重 ${pick.weight}），试一次`);
+      // 权重只决定"挑谁"；只有一个候选时它必然被选中，等于没有概率。
+      // 所以挑完之后还要过一道绝对概率闸：这才是配置里 probability 的本来意思。
+      if (Math.random() >= pick.weight) {
+        log(`[proactive] ${pick.key} 闲了 ${Math.round(pick.idle / 60000)} 分钟，这次摇到不开口（p=${pick.weight}）`);
+        scheduleProactive();
+        return;
+      }
+      log(`[proactive] ${pick.key} 闲了 ${Math.round(pick.idle / 60000)} 分钟（p=${pick.weight}），开口`);
       if (pick.idle > 3 * 3600 * 1000) mood.on('ignored', { note: '几个钟头没人说话' });
       await react(pick.key, { proactive: true });
     } catch (e) {
