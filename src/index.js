@@ -206,7 +206,8 @@ async function reactInner(key, opts = {}) {
   const blocked = wakeAllowed();
   if (blocked && !opts.force) {
     log(`[throttle] ${key} 跳过（${blocked}）`);
-    convOf(key).pendingMedia = [];   // 别把这次的图留给下一句
+    // 不要清 pendingMedia：图常常是和"这是什么意思"一起到的，
+    // 清掉之后下一次唤醒就只剩文字，她只能回"看不见"。留图、靠时效过期。
     return;
   }
   if (opts.proactive && inQuietHours() && !opts.force) {
@@ -254,7 +255,8 @@ async function reactInner(key, opts = {}) {
   let reply;
   let turnId = null;
   try {
-    const rawMedia = conv.pendingMedia || [];
+    const mediaTtl = cfg.behavior.mediaTtlMs ?? 10 * 60 * 1000;
+    const rawMedia = (conv.pendingMedia || []).filter((m) => !m.at || Date.now() - m.at < mediaTtl);
     conv.pendingMedia = [];
     // 同一张图只传一次
     const seenHash = new Set();
@@ -494,7 +496,22 @@ async function reactInner(key, opts = {}) {
   // 她这一轮如果聊到了话题池里的东西，给那条话题记一功
   if (prompt._lastTopics) {
     const hits = topicsMod.markReply(finalText, prompt._lastTopics);
-    if (hits.length) log(`[topics] 聊到了：${hits.join('、')}`);
+    if (hits.length) {
+      log(`[topics] 聊到了：${hits.map((h) => h.slice(0, 12)).join('、')}`);
+      // 话题只活在那一轮的提示词里，说完出处就丢了——
+      // 她后面被问"哪本书、为什么这么说"就答不上来。落成记忆才留得住。
+      for (const h of hits) {
+        const src = topicsMod.sourceOf(h);
+        if (!src) continue;
+        const ext = src.excerpt ? `原文「${String(src.excerpt).slice(0, 70)}」` : '';
+        const note = src.note ? `我记着：${String(src.note).slice(0, 90)}` : '';
+        const line = `《${src.book}》里那段${ext ? '，' + ext : ''}${note ? '；' + note : ''}。我跟人聊起过：${h.slice(0, 50)}`;
+        try {
+          memory.append({ key, who: '读过', text: line.slice(0, 240), isSelf: false });
+          log(`[topics] 出处已记下：${src.book}`);
+        } catch {}
+      }
+    }
   }
 
   turnlog.end(turnId, 'ok');
@@ -736,7 +753,7 @@ const onebot = new OneBot({
         return;
       }
       if (norm.media.length) {
-        conv.pendingMedia = norm.media;
+        conv.pendingMedia = norm.media.map((m) => ({ ...m, at: Date.now() }));
         log(`[inbox] ${m.key} 带 ${norm.media.length} 张图`);
       }
       if (norm.notes.length) log(`[inbox] ${m.key} ${norm.notes.join(',')}`);

@@ -111,12 +111,102 @@ export function markReply(reply, surfaces, now = Date.now()) {
       const e = entryOf(t);
       e.spoken = (e.spoken || 0) + 1;
       e.lastSpoken = now;
-      hits.push(t.slice(0, 20));
+      hits.push(t);
     }
   }
   if (hits.length) save();
   return hits;
 }
 
-export const topicsState = { pick, markReply, FILE };
+
+/**
+ * 从话题原文里认出书名，再去语料库找那条原文。
+ * 话题长这样：「卢济塔尼亚人之歌那儿看到的一段：他拿命赌…」
+ * 之所以要这一步：话题只在那一轮的提示词里，说完就没了。
+ * 她不记得出自哪本书，是因为出处从来没进过她能持久读到的地方。
+ */
+const EXTRACT_DIR = path.join(ROOT, 'library', 'extracts');
+const READINGS = path.join(ROOT, 'library', 'notes', 'readings.jsonl');
+let readingsCache = null;
+let extractIndex = null;
+
+function loadReadings() {
+  if (readingsCache) return readingsCache;
+  readingsCache = [];
+  try {
+    for (const line of fs.readFileSync(READINGS, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try { readingsCache.push(JSON.parse(line)); } catch {}
+    }
+  } catch {}
+  return readingsCache;
+}
+
+function loadExtracts() {
+  if (extractIndex) return extractIndex;
+  extractIndex = new Map();
+  try {
+    for (const f of fs.readdirSync(EXTRACT_DIR)) {
+      if (!f.endsWith('.json')) continue;
+      const arr = JSON.parse(fs.readFileSync(path.join(EXTRACT_DIR, f), 'utf8'));
+      for (const e of Array.isArray(arr) ? arr : []) {
+        if (!e || !e.source || !e.excerpt) continue;
+        if (!extractIndex.has(e.source)) extractIndex.set(e.source, e.excerpt);
+      }
+    }
+  } catch {}
+  return extractIndex;
+}
+
+function grams(text, max = 60) {
+  const t = String(text || '').replace(/\s+/g, '');
+  const g = new Set();
+  for (let i = 0; i < t.length - 1 && g.size < max; i += 1) g.add(t.slice(i, i + 2));
+  return g;
+}
+
+/**
+ * 话题原文 → 出处。
+ * 话题长这样：「卢济塔尼亚人之歌那儿看到的一段：他拿命赌…」
+ * 她读这些书时留下了笔记（library/notes/readings.jsonl），里面有原文摘录和当时的判断。
+ * 出处从来没进过她能持久读到的地方，所以说完就"不记得是哪本书、为什么这么说"。
+ */
+export function sourceOf(topicText) {
+  const t = String(topicText || '');
+  const readings = loadReadings();
+  const books = new Set(readings.map((r) => r.book).filter(Boolean));
+  for (const b of loadExtracts().keys()) books.add(b);
+
+  let book = '';
+  for (const b of books) if (t.startsWith(b) || t.includes(b)) { book = b; break; }
+  if (!book) return null;
+
+  const paraphrase = t.includes('：') ? t.slice(t.indexOf('：') + 1) : t;
+  const target = grams(paraphrase);
+
+  let best = null;
+  for (const r of readings) {
+    if (r.book !== book || !r.note) continue;
+    const g = grams(r.note);
+    let score = 0;
+    for (const x of target) if (g.has(x)) score += 1;
+    if (!best || score > best.score) best = { score, r };
+  }
+
+  if (best && best.score >= 2) {
+    return { book, excerpt: String(best.r.excerpt || '').slice(0, 220), note: String(best.r.note || '').slice(0, 220), at: best.r.at, matched: true };
+  }
+  // 匹配不上也至少把书名和她读这本书的笔记带回去——
+  // "哪本书"能答，"为什么"有她自己当时的判断可引，比什么都没有强。
+  const sameBook = readings.filter((r) => r.book === book && r.note);
+  if (sameBook.length) {
+    const r = sameBook[Math.floor(Math.random() * sameBook.length)];
+    return { book, excerpt: String(r.excerpt || '').slice(0, 220), note: String(r.note || '').slice(0, 220), at: r.at, matched: false };
+  }
+  const idx = loadExtracts();
+  if (idx.has(book)) return { book, excerpt: String(idx.get(book)).slice(0, 220), note: '', matched: false };
+  return { book, excerpt: '', note: '', matched: false };
+}
+
+export const topicsState = { pick, markReply, sourceOf, FILE };
 export default topicsState;

@@ -61,7 +61,8 @@
         "idleMinutes": 180
       }
     },
-    "proactiveCooldownMs": 7200000
+    "proactiveCooldownMs": 7200000,
+    "mediaTtlMs": 600000
   },
   "guard": {
     "enabled": true,
