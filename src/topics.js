@@ -224,6 +224,15 @@ const LAYERS_ASK = ['想问'];   // 问句只在「想问」这层，别的层�
  * @param {Array<{who,text,at,importance}>} rows
  * @param {{layers:string[], now?:number}} opts
  */
+const recentSources = [];   // 最近挑过的"出处"，避免连着全是同一本书
+
+function sourceKeyOf(text) {
+  const book = (String(text).match(/《([^》]+)》/) || [])[1];
+  if (book) return book;
+  const m = String(text).match(/【\d{4}-\d{2}-\d{2} 新闻·([^】]+)】/);
+  return m ? 'news:' + m[1] : '';
+}
+
 export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } = {}) {
   const cands = [];
   for (const r of Array.isArray(rows) ? rows : []) {
@@ -247,16 +256,16 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
 
     // 新闻有自己的生命周期：当天最该说，三天后基本没人聊了。
     // 不单独加权的话，70 条书的话题会把两条新闻永久埋掉。
-    const isNews = /新闻】/.test(text) || /^【\d{4}-/.test(text);
+    const isNews = /新闻[】·]/.test(text) || /^【\d{4}-\d{2}-\d{2}/.test(text);
     if (isNews) {
-      // 当天的新闻不该按 6 小时冷却：过半天就没人聊了，允许几小时内重复提到
-      if (ageDays <= 1) cooling = false;
-    }
-    if (isNews) {
-      if (ageDays <= 1) score += 0.6;
-      else if (ageDays <= 3) score += 0.25;
+      // 当天的新闻不该按 6 小时冷却，但也不能独占：2 小时内提过就先让人。
+      if (ageDays <= 1) cooling = now - (e.lastSeen || 0) < 2 * 3600 * 1000;
+      if (ageDays <= 1) score += 0.35;
+      else if (ageDays <= 3) score += 0.2;
       else if (ageDays <= 7) score -= 0.2;
       else score -= 0.6;
+      // 科技类新闻比地方政务新闻更适合聊天
+      if (/IT之家/.test(text)) score += 0.12;
     }
 
     // 风格笔记（"说话是……""句式……"）当背景知识可以，拿来聊天就成了讲写作手法，
@@ -264,8 +273,14 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
     // 直接排除：风格笔记当话题只会变成讲写作手法，对方接不上。
     // 它仍然是记忆，检索得到，只是不主动拿来开场。
     if (/：说话|说话是|说话像|句式|写法|用词|腔调|叙述是/.test(text) && !/场景：/.test(text)) continue;
+    // "看到过《X》里的一段：……" 这类是写作观察，拿来开场就变成讲手法
+    if (/^看到过/.test(text) && !/场景：/.test(text)) continue;
 
-    cands.push({ text, score, cooling, lastSeen: e.lastSeen || 0 });
+    // 连着几轮都是同一本书会很单调
+    const src = sourceKeyOf(text);
+    const srcPenalty = src && recentSources.slice(-3).includes(src) ? 0.35 : 0;
+
+    cands.push({ text, score: score - srcPenalty, cooling, lastSeen: e.lastSeen || 0, src });
   }
 
   if (!cands.length) return '';
@@ -275,6 +290,10 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
   pool.sort((a, b) => b.score - a.score);
   const top = pool.slice(0, 4);
   const chosen = top[Math.floor(Math.random() * top.length)];
+  if (chosen.src) {
+    recentSources.push(chosen.src);
+    if (recentSources.length > 6) recentSources.shift();
+  }
   const e = entryOf(chosen.text);
   e.surfaced = (e.surfaced || 0) + 1;
   e.lastSeen = now;

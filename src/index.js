@@ -29,6 +29,7 @@ import { claimsOf } from './claims.js';
 import topicsMod from './topics.js';
 import { turnlog } from './turnlog.js';
 import { growQuestions } from './curiosity.js';
+import { refreshNews } from './news.js';
 
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
 const IS_MAIN = /index\.js$/.test(process.argv[1] || '');
@@ -756,6 +757,11 @@ function startSelfApi() {
         return;
       }
       // 手动催一次（调试/兜底用）
+      // 让她自己补新闻（也给我们手动用）
+      if (u.pathname === '/news/refresh' && req.method === 'POST') {
+        const r = await refreshNews({ dsh, memory, root: ROOT, key: `private:${cfg.ownerQQ}`, log, limit: 4 });
+        return json({ ok: true, ...r });
+      }
       // 手动触发一次唤醒（测试主动开口用；proactive=true 走真正的主动路径）
       if (u.pathname === '/wake' && req.method === 'POST') {
         const { key, proactive } = await readBody();
@@ -1003,6 +1009,18 @@ async function learnSlang() {
 }
 setInterval(() => { void learnSlang(); }, 6 * 3600 * 1000);
 setTimeout(() => { void learnSlang(); }, 30000);
+
+// 新闻：自己抓、自己写进记忆。时效性强，不能等人喂。
+async function pullNews(reason = '定时') {
+  try {
+    const r = await refreshNews({ dsh, memory, root: ROOT, key: `private:${cfg.ownerQQ}`, log, limit: 4 });
+    if (r.imported) log(`[news] ${reason}：写入 ${r.imported} 条（抓到 ${r.fetched}）`);
+  } catch (e) {
+    log('[news] 失败：', e?.message ?? e);
+  }
+}
+setTimeout(() => { void pullNews('启动'); }, 150 * 1000);
+setInterval(() => { void pullNews('定时'); }, 3 * 3600 * 1000);
 
 // 图片也跟着记忆散：超过保留期的删掉，消息上的引用一起清
 function cleanupMedia() {
