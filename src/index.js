@@ -24,6 +24,7 @@ import { Mood } from './mood.js';
 import { judgeMoodEvent } from './mood-judge.js';
 import { refreshIdentityFile } from './identity.js';
 import statusMod from '../mcp/status.js';
+import artifactsMod from '../mcp/artifacts.js';
 import { turnlog } from './turnlog.js';
 
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
@@ -448,6 +449,22 @@ async function reactInner(key, opts = {}) {
       log('[memory] 写入失败：', e?.message ?? e);
     }
   }
+  // 产物核对：她声称做了的事，和这一轮真实发生的副作用对一遍。
+  // 账本由工具自己写，不由她填写——被检查者不能同时是记录者。
+  if (!DRY) {
+    const CLAIM = /(画好了|画完了|画了张|记下了|记下来了|写进日记|写了日记|发到空间|发条说说)/;
+    const hit = finalText.match(CLAIM);
+    if (hit) {
+      const artifacts = artifactsMod.since(t0);
+      if (!artifacts.length) {
+        statusMod.mark('degraded', 'claim', `她自称「${hit[1]}」，但这一轮没有任何产物记录`);
+        log(`[verify] 声称「${hit[1]}」但产物账本为空`);
+      } else {
+        statusMod.mark('ok', 'claim', `「${hit[1]}」对应 ${artifacts.length} 条产物：` + artifacts.map((a) => a.component + '/' + a.action).join(','));
+      }
+    }
+  }
+
   turnlog.end(turnId, 'ok');
   conv.lastSentAt = Date.now();
   if (conv.messages.length > 200) conv.messages.splice(0, conv.messages.length - 200);

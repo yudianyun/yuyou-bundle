@@ -10,6 +10,7 @@
  */
 
 const readline = require('readline');
+const artifacts = require('./artifacts');
 const fs = require('fs');
 const path = require('path');
 const PKG = path.dirname(__dirname);   // 包根目录
@@ -98,6 +99,7 @@ async function handle(msg) {
         if (!text) throw new Error('正文不能为空');
         const r = await callOneBot('send_qzone_msg', { content: text });
         const ok = r.data?.status === 'ok' || r.data?.retcode === 0;
+        if (ok) artifacts.record('qzone', 'post', String(text).slice(0, 40));
         reply(id, {
           content: [{
             type: 'text',

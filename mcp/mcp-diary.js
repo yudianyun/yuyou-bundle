@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { DIARY: DIR } = require('./paths');
+const artifacts = require('./artifacts');
 const MAX_READ_DAYS = 7;
 const DEFAULT_READ_DAYS = 3;
 
@@ -37,6 +38,7 @@ function writeEntry(text, mood) {
     fs.writeFileSync(f, `# ${ymd}\n\n`, 'utf8');
   }
   fs.appendFileSync(f, head + '\n', 'utf8');
+  artifacts.record('diary', 'write', f, String(text).slice(0, 60));
   return f;
 }
 

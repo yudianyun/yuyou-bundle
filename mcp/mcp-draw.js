@@ -13,6 +13,7 @@ const readline = require('readline');
 const PKG = path.dirname(__dirname);   // 包根目录
 
 const { DRAWINGS: OUT_DIR } = require('./paths');
+const artifacts = require('./artifacts');
 if (!fs.existsSync(OUT_DIR)) fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const TOOL = {
@@ -52,6 +53,7 @@ async function draw({ prompt, width, height }) {
     fs.appendFileSync(path.join(PKG, 'data', 'draw-calls.jsonl'),
       JSON.stringify({ at: new Date().toISOString(), prompt: String(prompt).slice(0, 80), file }) + '\n', 'utf8');
   } catch {}
+  artifacts.record('draw', 'saved', file, String(prompt).slice(0, 60));
   return {
     file,
     bytes: buf.length,

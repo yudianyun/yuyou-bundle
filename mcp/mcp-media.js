@@ -9,6 +9,7 @@
  */
 
 const readline = require('readline');
+const artifacts = require('./artifacts');
 const fs = require('fs');
 const path = require('path');
 const PKG = path.dirname(__dirname);   // 包根目录
@@ -101,6 +102,7 @@ async function handle(msg) {
     try {
       if (name === 'qq_send_image') {
         const r = await sendImage(args.key, String(args.url || '').trim());
+        artifacts.record('media', 'image', String(args.key || ''), '图已发出');
         reply(id, {
           content: [{ type: 'text', text: r.ok ? '发出去了' : `发送失败：${JSON.stringify(r.data).slice(0, 200)}` }],
           isError: !r.ok,
