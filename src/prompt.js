@@ -11,7 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pick as pickTopic } from './topics.js';
+import { pick as pickTopic, pickFromMemory, LAYERS as TOPIC_LAYERS } from './topics.js';
 
 const DAYPART = (h) =>
   h < 5 ? '深夜' : h < 8 ? '清早' : h < 11 ? '上午' : h < 13 ? '中午'
@@ -65,13 +65,12 @@ export class PromptBuilder {
           .trim();
         return `${book ? `《${book}》` : ''}${book ? '：' : ''}${rest}`.slice(0, 160);
       };
-      const pick = (who) => {
-        const pool = rows.filter((r) => r.who === who && r.text).map((r) => String(r.text));
-        if (!pool.length) return '';
-        return slim(pickTopic(pool));
-      };
-      const chat = pick('想聊');
-      const ask = pick('想问');
+      // 从整张记忆里挑（分层加权、按新鲜度衰减），只查"想聊"两个桶会把记忆当成固定清单
+      const mine = rows.filter((r) => r.who !== '我');
+      const chatRaw = pickFromMemory(mine, { layers: TOPIC_LAYERS.chat });
+      const askRaw = pickFromMemory(mine, { layers: TOPIC_LAYERS.ask });
+      const chat = chatRaw ? slim(chatRaw) : '';
+      const ask = askRaw && askRaw !== chatRaw ? slim(askRaw) : '';
       if (!chat && !ask) return null;
       this._lastTopics = { chat, ask };   // 留给桥接判断'她到底聊起来没有'
       return { chat, ask };
@@ -302,7 +301,10 @@ export class PromptBuilder {
           '  · 遇到什么、怎么做的',
           '  · 结果怎样',
           '  · 我猜他当时心里在想什么',
-          '  · 落到我自己的看法，再问他一句',
+          '  · 落到我自己的看法',
+          '',
+          'ending 不用固定：可以问一句他怎么想，也可以只把自己的想法说完，',
+          '甚至可以只是推荐这本书——别每次都非要追问。',
           '',
           '**每一段都要接着上一段往前推**——上一段说了"他怎么做"，下一段就该是"结果"或"为什么这么做"，',
           '不能原地绕（比如反复说"他把范围圈死了"）。',

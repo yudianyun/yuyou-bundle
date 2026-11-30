@@ -68,7 +68,7 @@ export function pick(pool, now = Date.now()) {
 
   const scored = list.map((text) => {
     const e = entryOf(text);
-    const cooling = now - (e.lastSeen || 0) < COOLDOWN_MS;
+    let cooling = now - (e.lastSeen || 0) < COOLDOWN_MS;
     let score = 0;
     if (!cooling) score += 100;                       // 冷却结束的先考虑
     score += Math.max(0, 30 - (e.spoken || 0) * 10);  // 聊过的往后
@@ -234,7 +234,7 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
     if (!layers.includes(r.who)) continue;
 
     const e = entryOf(text);
-    if (now - (e.lastSeen || 0) < COOLDOWN_MS) continue;
+    let cooling = now - (e.lastSeen || 0) < COOLDOWN_MS;
 
     const at = Date.parse(r.at || '') || 0;
     const ageDays = at ? (now - at) / 86400000 : 30;
@@ -243,12 +243,37 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
     const untouched = Math.max(0, 0.3 - (e.surfaced || 0) * 0.08);
     const talkedPenalty = Math.min(0.3, (e.spoken || 0) * 0.1);
 
-    cands.push({ text, score: base * (fresh * 0.5 + imp * 0.3 + untouched) - talkedPenalty });
+    let score = base * (fresh * 0.5 + imp * 0.3 + untouched) - talkedPenalty;
+
+    // 新闻有自己的生命周期：当天最该说，三天后基本没人聊了。
+    // 不单独加权的话，70 条书的话题会把两条新闻永久埋掉。
+    const isNews = /新闻】/.test(text) || /^【\d{4}-/.test(text);
+    if (isNews) {
+      // 当天的新闻不该按 6 小时冷却：过半天就没人聊了，允许几小时内重复提到
+      if (ageDays <= 1) cooling = false;
+    }
+    if (isNews) {
+      if (ageDays <= 1) score += 0.6;
+      else if (ageDays <= 3) score += 0.25;
+      else if (ageDays <= 7) score -= 0.2;
+      else score -= 0.6;
+    }
+
+    // 风格笔记（"说话是……""句式……"）当背景知识可以，拿来聊天就成了讲写作手法，
+    // 对方接不上。降权，但不排除——它仍然是她的记忆。
+    // 直接排除：风格笔记当话题只会变成讲写作手法，对方接不上。
+    // 它仍然是记忆，检索得到，只是不主动拿来开场。
+    if (/：说话|说话是|说话像|句式|写法|用词|腔调|叙述是/.test(text) && !/场景：/.test(text)) continue;
+
+    cands.push({ text, score, cooling, lastSeen: e.lastSeen || 0 });
   }
 
   if (!cands.length) return '';
-  cands.sort((a, b) => b.score - a.score);
-  const top = cands.slice(0, 4);
+  // 全在冷却里也不能空着：退而取最久没摆出来的那条（否则冷却期她一句都聊不出来）
+  let pool = cands.filter((c) => !c.cooling);
+  if (!pool.length) pool = [...cands].sort((a, b) => a.lastSeen - b.lastSeen).slice(0, 3);
+  pool.sort((a, b) => b.score - a.score);
+  const top = pool.slice(0, 4);
   const chosen = top[Math.floor(Math.random() * top.length)];
   const e = entryOf(chosen.text);
   e.surfaced = (e.surfaced || 0) + 1;

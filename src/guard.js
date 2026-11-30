@@ -219,7 +219,12 @@ export function guardOutgoing(text, opts = {}) {
   // 话题重复：从她最近说的话里自动提取高频字/词，不靠固定词表
   const recentSelf = Array.isArray(opts.recentSelfTexts) ? opts.recentSelfTexts.slice(-10) : [];
   // 虚词不算话题
-  const STOP_CHARS = new Set('的了我在是有就不这那他她你我们也都还会要说着过把被给对从到和与或但如果因为所以什么怎么这样那样一个一些有点可以自己现在时候觉得知道不是没有'.split(''));
+  // 高频虚词/方位词不算"绕着一件事说"。之前漏了「里」「来」这类，
+  // 结果把她一句正常的话判成重复话题，逼她重说成了废话。
+  const STOP_CHARS = new Set(('的了我在是有就不这那他她你我们也都还会要说着过把被给对从到和与或但' +
+    '如果因为所以什么怎么这样那样一个一些有点可以自己现在时候觉得知道不是没有' +
+    '里外来去上下中间前后边面前后左右多少几个次点样事情话说道想看听做' +
+    '很太更最再又才只已经还没别让使给拿用东西南北天年月日时分秒').split(''));
   const STOP_BIGRAMS = new Set(['那个', '这个', '什么', '就是', '我们', '你们', '他们', '一下', '觉得', '不是', '没有', '知道', '现在', '时候', '自己', '可以', '有点', '这样', '那样', '一个', '一些', '因为', '所以', '但是', '如果', '还是', '已经', '真的', '其实', '然后']);
   if (recentSelf.length >= 5 && t.length >= 2) {
     const han = (str) => (String(str).match(/[\u4e00-\u9fa5]/g) || []);
@@ -244,7 +249,7 @@ export function guardOutgoing(text, opts = {}) {
     for (const c of mineChars) {
       const k = charCounts.get(c) || 0;
       if (STOP_CHARS.has(c)) continue;
-      if (k >= Math.max(4, Math.ceil(n * 0.6)) && k > hotCount) { hot = c; hotCount = k; }
+      if (k >= Math.max(5, Math.ceil(n * 0.75)) && k > hotCount) { hot = c; hotCount = k; }
     }
     // 两字词：8 条里 3 条以上
     for (const g of mineBigrams) {
