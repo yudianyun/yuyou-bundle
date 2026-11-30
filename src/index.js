@@ -23,6 +23,8 @@ import { normalize } from './inbox.js';
 import { Mood } from './mood.js';
 import { judgeMoodEvent } from './mood-judge.js';
 import { refreshIdentityFile } from './identity.js';
+import statusMod from '../mcp/status.js';
+import { turnlog } from './turnlog.js';
 
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
 const IS_MAIN = /index\.js$/.test(process.argv[1] || '');
@@ -235,9 +237,16 @@ async function reactInner(key, opts = {}) {
     finalPrompt = `${block}\n\n${promptText}`;
   }
 
+  // 上一轮被打断的话，告诉她一声（这是背景事实，不是伪造的对话）
+  if (conv.interrupted) {
+    const mins = Math.max(1, Math.round((Date.now() - (conv.interrupted.at || Date.now())) / 60000));
+    finalPrompt = `${finalPrompt}\n\n（上一轮你回到一半被打断了，${mins} 分钟前的事。还有没说完的就接着说完，不用重来。）`;
+    delete conv.interrupted;
+  }
   log(`[wake] ${key}，带 ${conv.messages.slice(-12).length} 条上下文，提示词 ${finalPrompt.length} 字`);
   const t0 = Date.now();
   let reply;
+  let turnId = null;
   try {
     const rawMedia = conv.pendingMedia || [];
     conv.pendingMedia = [];
@@ -251,6 +260,7 @@ async function reactInner(key, opts = {}) {
       seenHash.add(h);
       media.push(m);
     }
+    turnId = turnlog.begin(key, { chars: finalPrompt.length });
     const turnResult = await dsh.turn(key, finalPrompt, { media });
     reply = typeof turnResult === 'string' ? turnResult : turnResult.text;
     const usage = typeof turnResult === 'string' ? null : turnResult.usage;
@@ -261,6 +271,7 @@ async function reactInner(key, opts = {}) {
   } catch (e) {
     log('[dsh 失败]', e?.message ?? e);
     conv.pendingMedia = [];          // 失败就丢掉，别留到下一轮重复传
+    turnlog.end(turnId, 'failed');
     void reporter?.report('E001', Reporter.describe(e));
     return;
   }
@@ -339,7 +350,7 @@ async function reactInner(key, opts = {}) {
 
   const noisy = cfg.guard.humanNoise ? humanize(reply, { typoRate: cfg.guard.typoRate, cutRate: cfg.guard.cutRate }) : reply;
   const finalText = noisy.trim();
-  if (!finalText) return;
+  if (!finalText) { turnlog.end(turnId, 'empty'); return; }
 
   // 分条：她自己用换行分段，就按段发（跟真人连发几条一样）
   const segments = finalText
@@ -360,10 +371,12 @@ async function reactInner(key, opts = {}) {
           const wav = await speak(said);
           if (wav) await onebot.sendVoice(key, wav);
           else await onebot.send(key, said);
+          sentCount += 1;
           log(`[send:voice] ${key}: ${said.slice(0, 30)}`);
         } else if (/^\[图\].*http/i.test(seg)) {
           const url = seg.replace(/^\[图\]\s*/, '');
           await onebot.sendImage(key, url);
+          sentCount += 1;
           log(`[send:image] ${key}: ${url.slice(0, 50)}`);
         } else {
           // 偶尔引用一下她说的是哪句（真人也会这么做）
@@ -402,9 +415,18 @@ async function reactInner(key, opts = {}) {
     }
   }
 
-  if (!DRY && sentCount === 0) {
-    log('[send] 一条都没发出去，不记为说过');
-    return;
+  // 假完成核查：她声称做了的，和实际发出去的，对一下
+  if (!DRY) {
+    if (sentCount === 0 && segments.length) {
+      log('[send] 一条都没发出去，不记为说过');
+      statusMod.mark('failed', 'send', `${segments.length} 段全部没发出去`);
+      turnlog.end(turnId, 'unsent');
+      return;
+    }
+    if (/\[文件\]/.test(finalText)) {
+      log('[verify] 她提到发文件，但桥接没有发文件的能力');
+      statusMod.mark('degraded', 'send', '声称发了文件，实际没有实现');
+    }
   }
   conv.messages.push({ isSelf: true, text: finalText, at: Date.now() });
   conv.turns = (conv.turns || 0) + 1;
@@ -423,6 +445,7 @@ async function reactInner(key, opts = {}) {
       log('[memory] 写入失败：', e?.message ?? e);
     }
   }
+  turnlog.end(turnId, 'ok');
   conv.lastSentAt = Date.now();
   if (conv.messages.length > 200) conv.messages.splice(0, conv.messages.length - 200);
   saveState();
@@ -882,6 +905,16 @@ async function catchUpHistory() {
 
 reporter = new Reporter({ onebot, ownerQQ: cfg.ownerQQ, log });
 reporter.install();
+
+// 上一轮有没有没闭合的（重启、断电、被 kill 时留下的）
+for (const t of turnlog.open()) {
+  const c = state.conversations && state.conversations[t.key];
+  const mins = Math.max(1, Math.round((Date.now() - t.at) / 60000));
+  if (c) c.interrupted = { at: t.at, id: t.id };
+  log(`[interrupted] ${t.key} 上一轮没闭合（${mins} 分钟前开始）`);
+  statusMod.mark('degraded', 'bridge', `${t.key} 上一轮被打断`);
+}
+if (state.conversations) saveState();
 
 log('鱼油桥接启动');
 log(`dryRun=${cfg.behavior.dryRun}，DSH=${dshBaseUrl}，QQ=${cfg.snowluma.wsUrl}`);
