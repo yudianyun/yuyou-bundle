@@ -81,38 +81,30 @@ function readLines(p) {
 }
 
 function loadChat() {
-  // 桥接自己的活状态：<data>/state.json（迁移后所有对话都写这里）
+  // 桥接自己的活状态：data/state.json（迁移后所有对话都写这里）
   const live = readJson(path.join(DATA, 'state.json'), {});
   const rows = [];
-  let hasLive = false;
+  const seen = new Set();
+  const push = (key, who, text, when) => {
+    const t = String(text).slice(0, 300);
+    const sig = `${who}|${t}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    rows.push({ space: 'chat', when, key, who, text: t });
+  };
   for (const [key, st] of Object.entries(live.conversations || {})) {
     for (const m of (st.messages || [])) {
       if (!m || !m.text) continue;
-      hasLive = true;
       const t = Number(m.at) || 0;
-      rows.push({
-        space: 'chat',
-        when: t > 1e12 ? t / 1000 : (t || null),
-        key,
-        who: m.isSelf ? '我' : (m.from || '对方'),
-        text: String(m.text).slice(0, 300),
-      });
+      push(key, m.isSelf ? '我' : (m.from || '对方'), m.text, t > 1e12 ? t / 1000 : (t || null));
     }
   }
-  if (hasLive) return rows;
-  // 兜底：SurfCore 时代的旧快照（迁移后就不再更新了，只当历史用）
+  // SurfCore 时代的旧快照：迁移后不再更新，当历史保留，去重后并入
   const d = readJson(path.join(STATE, 'social-v2.json'), {});
-  const convs = d.conversations || {};
-  for (const [key, st] of Object.entries(convs)) {
+  for (const [key, st] of Object.entries(d.conversations || {})) {
     for (const m of (st.recentMessages || [])) {
       if (!m || !m.text) continue;
-      rows.push({
-        space: 'chat',
-        when: Number(m.time) || null,
-        key,
-        who: m.isSelf ? '我' : (m.sender || '对方'),
-        text: String(m.text).slice(0, 300),
-      });
+      push(key, m.isSelf ? '我' : (m.sender || '对方'), m.text, Number(m.time) || null);
     }
   }
   return rows;
