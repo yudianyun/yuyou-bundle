@@ -407,7 +407,7 @@ async function reactInner(key, opts = {}) {
                   saveState();
                 }
               }
-            }).catch(() => {});
+            }).catch((e) => { statusMod.mark('degraded', 'guard', '判定失败，已放行：' + (e && e.message ? e.message : e)); });
           }
         }
       } catch (e) {
@@ -896,6 +896,7 @@ async function catchUpHistory() {
     conv.lastIncomingAt = Date.now();
     saveState();
     log(`[catchup] ${key} 补回 ${missed.length} 条（桥接停着期间的）`);
+    if (missed.length) statusMod.mark('degraded', 'catchup', `${key} 桥接停着期间漏了 ${missed.length} 条`);
     if (missed.length) schedule(key, { direct: false });
     // 还有一种是"她的回复被拦掉/没发出去"，这里也一起补：来信晚于上次发出 = 没答上
     const unanswered = (conv.lastIncomingAt || 0) > (conv.lastSentAt || 0);

@@ -93,8 +93,14 @@ check('status.jsonl 降级记录', () => {
   const dayAgo = Date.now() - 24 * 3600 * 1000;
   const bad = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } })
     .filter((r) => r && r.level !== 'ok' && new Date(r.at).getTime() > dayAgo);
-  need(bad.length === 0, `24 小时内 ${bad.length} 条降级/失败：${bad.slice(-2).map((b) => `${b.component}:${b.detail}`).join(' | ')}`);
-  return '24 小时内无降级';
+  const failed = bad.filter((r) => r.level === 'failed');
+  const degraded = bad.filter((r) => r.level === 'degraded');
+  // degraded 是"能用但降了一档"，不拦；failed 才拦。
+  need(failed.length === 0, `24 小时内 ${failed.length} 条 failed：${failed.slice(-2).map((b) => b.component + ':' + b.detail).join(' | ')}`);
+  if (!degraded.length) return '24 小时内无降级';
+  const byComp = {};
+  for (const d of degraded) byComp[d.component] = (byComp[d.component] || 0) + 1;
+  return degraded.length + ' 条 degraded（不拦）：' + Object.entries(byComp).map(([k, v]) => k + '×' + v).join(' ');
 });
 
 // 7. 端口（只报状态，不算失败——单机调试时本来就可能没起）

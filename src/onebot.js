@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import statusMod from '../mcp/status.js';
 /**
  * onebot.js — 连 SnowLuma（QQ 侧），收发消息
  *
@@ -24,7 +25,7 @@ export class OneBot {
     });
     this.socket = ws;
 
-    ws.addEventListener('open', () => this.log('[qq] 已连上 SnowLuma'));
+    ws.addEventListener('open', () => { this.log('[qq] 已连上 SnowLuma'); statusMod.mark('ok', 'qq', '已连上 SnowLuma'); });
     ws.addEventListener('message', (ev) => {
       let d;
       try { d = JSON.parse(ev.data); } catch { return; }
@@ -84,6 +85,7 @@ export class OneBot {
     });
     ws.addEventListener('close', () => {
       this.log('[qq] 连接断开，5 秒后重连');
+      statusMod.mark('degraded', 'qq', '连接断开，重连中');
       setTimeout(() => this.connect(), 5000);
     });
     ws.addEventListener('error', () => {});

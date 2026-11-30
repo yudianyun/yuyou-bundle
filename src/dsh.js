@@ -6,6 +6,7 @@
  */
 
 import fs from 'node:fs';
+import statusMod from '../mcp/status.js';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
@@ -145,6 +146,7 @@ export class DshClient {
 
     ws.addEventListener('open', () => {
       this.log('[dsh] 事件流已连上');
+      statusMod.mark('ok', 'dsh', '事件流已连上');
       for (const sid of this.sessions.values()) this.follow(sid);
     });
     ws.addEventListener('message', (ev) => {
@@ -173,6 +175,7 @@ export class DshClient {
     });
     ws.addEventListener('close', () => {
       this.log('[dsh] 事件流断开，5 秒后重连');
+      statusMod.mark('degraded', 'dsh', '事件流断开，重连中');
       setTimeout(() => this.connect(), 5000);
     });
     ws.addEventListener('error', () => {});
