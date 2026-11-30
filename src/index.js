@@ -391,6 +391,9 @@ async function reactInner(key, opts = {}) {
           log(`[send] ${key} (${i + 1}/${segments.length})${quote ? '（引用）' : ''}: ${seg.slice(0, 40)}`);
           sentCount += 1;
           // 先发后判：0.5~3 秒内越界就撤回（比"判完再发"快 1~3 秒）
+          // 出口闸是 fail-open 的：判定超时/报错一律放行，只记日志。
+          // 这是有意的取舍——错了的代价是"她多说一句"，反方向的代价是"她哑掉"。
+          // 想改成 fail-closed 之前先读 docs/规避的做法.md 第一条。
           if (cfg.guard.semantic !== false && mid) {
             void judge(seg).then(async (j) => {
               if (!j.ok) {

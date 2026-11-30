@@ -112,6 +112,35 @@ check('status.jsonl 降级记录', () => {
   results.push({ name: '端口', ok: true, detail: out.join(' ') });
 }
 
+// ── 基线对比：升完要能说出"有没有坏" ────────────────────
+const baselineFile = path.join(process.env.YUYOU_DATA || path.join(PKG, 'data'), 'preflight-baseline.json');
+const saveMode = process.argv.includes('--save');
+let baseline = null;
+try { baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8')); } catch {}
+
+if (saveMode) {
+  try {
+    fs.mkdirSync(path.dirname(baselineFile), { recursive: true });
+    fs.writeFileSync(baselineFile, JSON.stringify({
+      at: new Date().toISOString(),
+      checks: results.map((r) => ({ name: r.name, ok: r.ok, detail: r.detail })),
+    }, null, 2), 'utf8');
+    console.log(`基线已保存 → ${baselineFile}\n`);
+  } catch (e) {
+    console.log(`基线保存失败：${e.message}\n`);
+  }
+} else if (baseline) {
+  const prev = new Map(baseline.checks.map((c) => [c.name, c]));
+  const changes = [];
+  for (const r of results) {
+    const p = prev.get(r.name);
+    if (!p) { changes.push(`新增检查项：${r.name}`); continue; }
+    if (p.ok && !r.ok) changes.push(`转坏：${r.name}（${p.detail} → ${r.detail}）`);
+    else if (!p.ok && r.ok) changes.push(`转好：${r.name}`);
+  }
+  console.log(changes.length ? `与基线（${baseline.at}）相比：\n  ` + changes.join('\n  ') + '\n' : `与基线（${baseline.at}）相比：无变化\n`);
+}
+
 // 输出
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {
