@@ -19,6 +19,8 @@ const readline = require('readline');
 const { execFile } = require('child_process');
 const PKG = path.dirname(__dirname);   // 包根目录
 
+const { mark } = require('./status');
+const { loadChat: loadChatRows } = require('./load-chat');
 const { PYTHON: PY, MEM_ENGINE: ENGINE, INDEX, DATA, STATE, CHAR, DIARY } = require('./paths');
 
 /** 调本地向量引擎；失败就返回 null，调用方退回字面检索 */
@@ -27,11 +29,11 @@ function vectorSearch(query, space, limit) {
     execFile(PY, [ENGINE, 'search', query, space || 'all', String(limit || 5)],
       { timeout: 60000, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout) => {
-        if (err) return resolve(null);
+        if (err) { mark('degraded', 'memory', '向量检索失败，退回字面检索'); return resolve(null); }
         try {
           const d = JSON.parse(String(stdout).trim().split('\n').pop());
           resolve(d && d.ok ? d.hits : null);
-        } catch { resolve(null); }
+        } catch { mark('degraded', 'memory', '向量结果解析失败，退回字面检索'); resolve(null); }
       });
   });
 }
@@ -81,32 +83,12 @@ function readLines(p) {
 }
 
 function loadChat() {
-  // 桥接自己的活状态：data/state.json（迁移后所有对话都写这里）
-  const live = readJson(path.join(DATA, 'state.json'), {});
-  const rows = [];
-  const seen = new Set();
-  const push = (key, who, text, when) => {
-    const t = String(text).slice(0, 300);
-    const sig = `${who}|${t}`;
-    if (seen.has(sig)) return;
-    seen.add(sig);
-    rows.push({ space: 'chat', when, key, who, text: t });
-  };
-  for (const [key, st] of Object.entries(live.conversations || {})) {
-    for (const m of (st.messages || [])) {
-      if (!m || !m.text) continue;
-      const t = Number(m.at) || 0;
-      push(key, m.isSelf ? '我' : (m.from || '对方'), m.text, t > 1e12 ? t / 1000 : (t || null));
-    }
-  }
-  // SurfCore 时代的旧快照：迁移后不再更新，当历史保留，去重后并入
-  const d = readJson(path.join(STATE, 'social-v2.json'), {});
-  for (const [key, st] of Object.entries(d.conversations || {})) {
-    for (const m of (st.recentMessages || [])) {
-      if (!m || !m.text) continue;
-      push(key, m.isSelf ? '我' : (m.sender || '对方'), m.text, Number(m.time) || null);
-    }
-  }
+  // 具体合并逻辑在 ./load-chat，JS 侧只有这一份
+  const rows = loadChatRows({
+    liveFile: path.join(DATA, 'state.json'),
+    legacyFile: path.join(STATE, 'social-v2.json'),
+  });
+  if (!rows.length) mark('degraded', 'memory', '对话记忆为空（state.json 与旧快照都没读到）');
   return rows;
 }
 
