@@ -12,7 +12,7 @@ const path = require('path');
 const readline = require('readline');
 const PKG = path.dirname(__dirname);   // 包根目录
 
-const OUT_DIR = 'E:\\deepseek_store\\drawings';
+const { DRAWINGS: OUT_DIR } = require('./paths');
 if (!fs.existsSync(OUT_DIR)) fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const TOOL = {

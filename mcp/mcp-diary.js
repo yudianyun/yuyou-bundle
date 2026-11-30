@@ -12,7 +12,7 @@ const readline = require('readline');
 const fs = require('fs');
 const path = require('path');
 
-const DIR = 'E:\\deepseek_store\\diary';
+const { DIARY: DIR } = require('./paths');
 const MAX_READ_DAYS = 7;
 const DEFAULT_READ_DAYS = 3;
 

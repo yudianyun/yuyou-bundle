@@ -5,7 +5,7 @@
  * video_frames  下视频 → 抽几帧 → 当图片给她看
  * video_subs    抓字幕 → 转成纯文字给她读
  *
- * 依赖：yt-dlp（E:\python）、ffmpeg（E:\ffmpeg）
+ * 依赖：yt-dlp（装在 YUYOU_PYTHON 那个解释器里）、ffmpeg（在 PATH 上）
  */
 
 const readline = require('readline');
@@ -14,9 +14,10 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const PY = 'E:\\python\\python.exe';
-const FFMPEG = 'E:\\ffmpeg\\ffmpeg-7.1-full_build\\ffmpeg-7.1-full_build\\bin\\ffmpeg.exe';
-const FFPROBE = 'E:\\ffmpeg\\ffmpeg-7.1-full_build\\ffmpeg-7.1-full_build\\bin\\ffprobe.exe';
+const { PYTHON: PY } = require('./paths');
+// ffmpeg / ffprobe 默认走 PATH；要指定就设 FFMPEG / FFPROBE 环境变量
+const FFMPEG = process.env.FFMPEG || 'ffmpeg';
+const FFPROBE = process.env.FFPROBE || 'ffprobe';
 const TMP = path.join(os.tmpdir(), 'whale-video');
 
 function ensureTmp() {

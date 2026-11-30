@@ -19,9 +19,7 @@ const readline = require('readline');
 const { execFile } = require('child_process');
 const PKG = path.dirname(__dirname);   // 包根目录
 
-const PY = 'E:\\python\\python.exe';
-const ENGINE = 'E:\\deepseek_store\\scripts\\mem_engine.py';
-const INDEX = 'E:\\deepseek_store\\data\\memory-index.npz';
+const { PYTHON: PY, MEM_ENGINE: ENGINE, INDEX, STATE, CHAR, DIARY } = require('./paths');
 
 /** 调本地向量引擎；失败就返回 null，调用方退回字面检索 */
 function vectorSearch(query, space, limit) {
@@ -50,10 +48,7 @@ function maybeRebuild() {
   execFile(PY, [ENGINE, 'build'], { timeout: 600000 }, () => { rebuilding = false; });
 }
 
-const ROOT = PKG;
-const STATE = path.join(ROOT, 'state');
-const CHAR = path.join(PKG, 'data');
-const DIARY = 'E:\\deepseek_store\\diary';
+// 落盘位置统一由 ./paths 决定（STATE / CHAR / DIARY 已在上面的 require 里取到）
 
 // ── 分词：抄 dsh-mnemon 的规则 ────────────────────────────────
 function tokens(value, max = 64) {

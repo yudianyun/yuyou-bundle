@@ -10,16 +10,24 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { deepseekKeySource } from './paths.js';
 
 let cachedKey = '';
 
-/** 从 DPAPI 文件解出 API key（只解一次） */
+/** 从环境变量 / config.json / DPAPI 文件取 API key（顺序见 paths.js） */
 export function deepseekKey() {
   if (cachedKey) return cachedKey;
+  const src = deepseekKeySource();
+  if (src.apiKey) {
+    cachedKey = src.apiKey;
+    return cachedKey;
+  }
   try {
+    const file = String(src.keyFile || '').replace(/'/g, "''");
+    if (!file || !fs.existsSync(file)) return '';
     const ps = [
-      '$enc = Get-Content "E:\\deepseek_store\\notes\\deepseek-api-key.dpapi" -Raw;',
-      '$sec = ConvertTo-SecureString $enc;',
+      `$enc = Get-Content -LiteralPath '${file}' -Raw;`,
+      '$sec = ConvertTo-SecureString $enc -ErrorAction Stop;',
       '$b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec);',
       '[Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)',
     ].join(' ');

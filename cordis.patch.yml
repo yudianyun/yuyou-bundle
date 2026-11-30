@@ -1,0 +1,11 @@
+# 默认补丁：只挂插件本体，不挂 MCP 服务器。
+#
+# 为什么要这样：MCP 的 args 必须是绝对路径，而包被装在哪儿事先不知道。
+# 写死绝对路径会跟着 npm 包发出去，既泄漏路径又在别人机器上跑不起来。
+#
+# 跑 `node scripts/install.mjs` 会生成完整版覆盖本文件（装上 12 个 MCP）。
+# 所以：装完如果没跑那一步，插件能加载、预设能用，只是没有工具。
+- insert:
+    - id: yuyou-bundle
+      name: yuyou-bundle
+      config: {}

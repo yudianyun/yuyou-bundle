@@ -16,6 +16,16 @@
 
 ---
 
+## 先读哪份
+
+| 文件 | 读它干什么 |
+|---|---|
+| [**事故记录**](FAILURES.md) | 26 条「症状 → 根因 → 现在守在哪」。**想找坑是从这里找** |
+| [检查清单](docs/检查清单.md) | 改完代码照着过一遍的规则版 |
+| [训练记录](docs/训练记录.md) | 训练走过的弯路，尤其"用转述替代原文"那一条 |
+
+代码只是这几份记录的产物。先看记录，再决定要不要读代码。
+
 ## 为什么值得读
 
 **大部分"角色扮演"最后都会滑成两种东西**：一个会撒娇的客服，或者一个复读设定卡的机器。
@@ -75,7 +85,7 @@ QQ ← SnowLuma(OneBot) ← 桥接 ← DSH agent
 cd ~/.dsh/profiles/<你的 profile>
 npm i "link:E:/path/to/yuyou-bundle"
 
-# 2. 生成 MCP 配置（把模板里的路径换成真实的）
+# 2. 生成 MCP 配置（把模板里的 {{PKG}}/{{NODE}} 换成真实路径）
 node node_modules/yuyou-bundle/scripts/install.mjs
 
 # 3. profile 的 package.json 里，把 yuyou-bundle 加进 dsh.profile.bundles
@@ -84,15 +94,40 @@ node node_modules/yuyou-bundle/scripts/install.mjs
 # 5. 重启 DSH
 ```
 
+第 2 步不能省：仓库里的 `cordis.patch.yml` 是**极简版**（只挂插件本体，不挂 MCP），
+因为 MCP 的 args 必须是绝对路径，而包装在哪事先不知道。跑完 install.mjs 才会生成
+带你本机路径的完整版。**跳过这一步：插件能加载、预设能用，但没有工具。**
+
+从 npm 装的话 `postinstall` 会自动跑这一步；被 `--ignore-scripts` 拦了就得手动补。
+
 **依赖**：DSH Desktop（Windows）、SnowLuma（OneBot，需自行安装——许可不允许再分发）、
-DeepSeek API key（语音和语义判断用，纯文字可以不用）。
+DeepSeek API key（语音和语义判断用，纯文字可以不用）、
+Python + numpy/onnxruntime/tokenizers（只有向量记忆用，没有就退回字面检索）。
+
+**路径都在哪**：默认全部落在 `<包目录>/data/` 下，不用配。要挪地方就设环境变量
+（优先级最高），或者在 `config.json` 里写 `paths` 段：
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `YUYOU_DATA` | 数据根目录 | `<包>/data` |
+| `YUYOU_DIARY` / `YUYOU_DRAWINGS` | 日记 / 画稿 | `<data>/diary`、`<data>/drawings` |
+| `YUYOU_STATE` | 会话状态、效果日志 | `<data>/state` |
+| `YUYOU_MODEL_DIR` | 向量模型 | `<data>/models/bge-small-zh` |
+| `YUYOU_MEMORY_INDEX` | 记忆索引 | `<data>/memory-index.npz` |
+| `YUYOU_PYTHON` | Python 解释器（命令名或绝对路径） | `python` |
+| `DEEPSEEK_API_KEY` | 不落盘，优先于 DPAPI 文件 | — |
+| `FFMPEG` / `FFPROBE` | 视频抽帧用 | `ffmpeg` / `ffprobe` |
+
+如果起了向量记忆但一直不生效，先看 `YUYOU_PYTHON` 指的 python 里有没有装
+`numpy onnxruntime tokenizers`——没装会静默退回字面检索，不报错。
+
 
 ## 目录
 
 ```
 lib/index.js        插件入口：看护桥接和 TTS，自动跟上 DSH 端口
 src/                桥接本体（15 个文件，约 3,000 行）
-mcp/                12 个 MCP 工具服务器
+mcp/                12 个 MCP 工具服务器 + paths.js（落盘位置统一在这算）
 presets/            QQ 会话预设
 roles/              角色卡（换成你自己的）
 docs/检查清单.md    十类踩过的坑，改完代码照着过

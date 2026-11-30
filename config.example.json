@@ -17,6 +17,21 @@
     "preset": "qq-chat-v2",
     "workspacePath": "<包目录>/data/workspace"
   },
+  "paths": {
+    "说明": "全部可省略。省略就落在 <包目录>/data 下；也都能用环境变量覆盖（见 README）",
+    "data": "",
+    "diary": "",
+    "drawings": "",
+    "state": "",
+    "modelDir": "",
+    "memoryIndex": "",
+    "charMemory": ""
+  },
+  "deepseek": {
+    "说明": "语音合成、语义判断、读图要用。也可以直接设环境变量 DEEPSEEK_API_KEY",
+    "apiKey": "",
+    "keyFile": ""
+  },
   "behavior": {
     "dryRun": false,
     "batchWindowMs": 4000,

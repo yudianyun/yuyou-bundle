@@ -13,6 +13,7 @@ const readline = require('readline');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { PYTHON: PY } = require('./paths');
 const PKG = path.dirname(__dirname);   // 包根目录
 
 const DIR = path.join(PKG, 'roles');
@@ -168,7 +169,7 @@ async function handle(msg) {
         const stamp = appendSelf(t);
         // 立刻并进角色卡，不需要手动搬
         try {
-          spawnSync('E:\\python\\python.exe', [path.join(__dirname, 'sync-self.py')], { timeout: 15000 });
+          spawnSync(PY, [path.join(__dirname, 'sync-self.py')], { timeout: 15000 });
         } catch {}
         reply(id, { content: [{ type: 'text', text: `记下了（${stamp}）。下次重启后生效。` }] });
         return;
@@ -181,7 +182,7 @@ async function handle(msg) {
           throw new Error('这两件事不能划掉：你是 AI，你是鲸鱼娘。别的都可以');
         const n = appendDrop(t, args.note);
         try {
-          spawnSync('E:\\python\\python.exe', [path.join(__dirname, 'sync-self.py')], { timeout: 15000 });
+          spawnSync(PY, [path.join(__dirname, 'sync-self.py')], { timeout: 15000 });
         } catch {}
         reply(id, { content: [{ type: 'text', text: `划掉了（第 ${n} 条）。下次重启后不再带着它。` }] });
         return;

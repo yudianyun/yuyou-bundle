@@ -20,8 +20,9 @@ const crypto = require('crypto');
 
 const PORT = Number(process.env.TTS_PORT) || 8765;
 const HOST = '127.0.0.1';
-const PY = process.env.PYTHON || 'E:\\python\\python.exe';
-const FFMPEG = process.env.FFMPEG || 'E:\\ffmpeg\\ffmpeg-7.1-full_build\\ffmpeg-7.1-full_build\\bin\\ffmpeg.exe';
+// 默认走 PATH；要指定就设 YUYOU_PYTHON / FFMPEG
+const PY = process.env.YUYOU_PYTHON || process.env.PYTHON || 'python';
+const FFMPEG = process.env.FFMPEG || 'ffmpeg';
 const CACHE_DIR = path.join(process.env.TEMP || os.tmpdir(), 'whale-tts');
 const DEEPSEEK_KEY = process.env.DEEPSEEK_API_KEY || '';
 const EDGE_VOICE = process.env.EDGE_VOICE || 'zh-CN-XiaoxiaoNeural';

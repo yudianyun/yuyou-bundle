@@ -26,13 +26,16 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
-MODEL_DIR = r"E:\deepseek_store\models\bge-small-zh"
-INDEX_PATH = r"E:\deepseek_store\data\memory-index.npz"
-META_PATH = r"E:\deepseek_store\data\memory-index-meta.jsonl"
+# 落盘位置由环境变量决定，默认落在包目录下的 data/（与 mcp/paths.js 同一套规则）
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_DATA = os.environ.get("YUYOU_DATA") or os.path.join(os.path.dirname(_HERE), "data")
+MODEL_DIR = os.environ.get("YUYOU_MODEL_DIR") or os.path.join(_DATA, "models", "bge-small-zh")
+INDEX_PATH = os.environ.get("YUYOU_MEMORY_INDEX") or os.path.join(_DATA, "memory-index.npz")
+META_PATH = os.path.join(os.path.dirname(INDEX_PATH), "memory-index-meta.jsonl")
 
-STATE = r"E:\devtools\surfcore\state"
-CHAR = r"C:\Users\12860\.dsh\surfcore\characters\char-mwz6o30o\memory"
-DIARY = r"E:\deepseek_store\diary"
+STATE = os.environ.get("YUYOU_STATE") or os.path.join(_DATA, "state")
+CHAR = os.environ.get("YUYOU_CHAR_MEMORY") or os.path.join(_DATA, "memory")
+DIARY = os.environ.get("YUYOU_DIARY") or os.path.join(_DATA, "diary")
 
 HALF_LIFE_DAYS = 10.0     # 新鲜度半衰期
 MIN_KEEP_HEAT = 0.05      # 低于这个热度的条目，建索引时丢掉

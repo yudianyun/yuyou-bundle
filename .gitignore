@@ -8,5 +8,8 @@ config.json
 deepseek-api-key.dpapi
 
 # 生成物
-cordis.patch.yml
 node_modules/
+
+# 注意：cordis.patch.yml 是「默认极简版」，要跟着仓库走。
+# scripts/install.mjs 会在本机把它覆盖成带 MCP 的完整版——提交前记得还原：
+#   git checkout -- cordis.patch.yml
