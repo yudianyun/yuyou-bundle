@@ -30,9 +30,10 @@ function file() {
 }
 
 /** 记一笔真实发生的副作用 */
-function record(component, action, ref, detail) {
+function record(component, action, ref, detail, ok) {
   const rec = {
     at: Date.now(),
+    ok: ok !== false,
     component: String(component || 'unknown'),
     action: String(action || ''),
     ref: String(ref || '').slice(0, 200),

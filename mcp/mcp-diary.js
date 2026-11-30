@@ -130,6 +130,7 @@ async function handle(msg) {
       }
       replyError(id, -32601, `unknown tool: ${name}`);
     } catch (e) {
+      artifacts.record('diary', 'failed', '', e.message, false);
       reply(id, { content: [{ type: 'text', text: `出错：${e.message}` }], isError: true });
     }
     return;

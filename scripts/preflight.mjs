@@ -103,7 +103,20 @@ check('status.jsonl 降级记录', () => {
   return degraded.length + ' 条 degraded（不拦）：' + Object.entries(byComp).map(([k, v]) => k + '×' + v).join(' ');
 });
 
-// 7. 端口（只报状态，不算失败——单机调试时本来就可能没起）
+// 7. 产物账本里 24 小时内有没有失败记录
+check('artifacts 失败记录', () => {
+  const dataDir = process.env.YUYOU_DATA || path.join(PKG, 'data');
+  const f = path.join(dataDir, 'artifacts.jsonl');
+  if (!fs.existsSync(f)) return '还没有记录';
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  const bad = fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean)
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter((r) => r && r.ok === false && r.at > dayAgo);
+  need(bad.length === 0, `24 小时内 ${bad.length} 次产物失败：` + bad.slice(-2).map((b) => b.component + '：' + b.detail).join(' | '));
+  return '24 小时内无产物失败';
+});
+
+// 8. 端口（只报状态，不算失败——单机调试时本来就可能没起）
 {
   const net = await import('node:net');
   const out = [];

@@ -83,6 +83,7 @@ rl.on('line', async (line) => {
       const out = await draw(params.arguments || {});
       reply(id, { content: [{ type: 'text', text: JSON.stringify(out) }] });
     } catch (e) {
+      artifacts.record('draw', 'failed', '', e.message, false);
       reply(id, { content: [{ type: 'text', text: `画不出来：${e.message}` }], isError: true });
     }
     return;

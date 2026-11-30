@@ -457,19 +457,30 @@ async function reactInner(key, opts = {}) {
   // 产物核对：她声称做了的事，和这一轮真实发生的副作用对一遍。
   // 账本由工具自己写，不由她填写——被检查者不能同时是记录者。
   if (!DRY) {
+    const artifacts = artifactsMod.since(t0);
+
+    // ① 工具自己报的失败：她不说也要被看见
+    const failedArts = artifacts.filter((a) => a.ok === false);
+    if (failedArts.length) {
+      const detail = failedArts.map((a) => a.component + '：' + a.detail).join(' | ');
+      statusMod.mark('failed', 'artifact', detail);
+      log(`[verify] 这一轮有 ${failedArts.length} 个动作失败：${detail}`);
+    }
+
+    // ② 她的自述 vs 产物
     const claims = claimsOf(finalText);
     if (claims.length) {
-      const artifacts = artifactsMod.since(t0);
-      if (!artifacts.length) {
-        statusMod.mark('degraded', 'claim', `她自称「${claims.join('、')}」，但这一轮没有任何产物记录`);
+      const good = artifacts.filter((a) => a.ok !== false);
+      if (!good.length) {
+        statusMod.mark('degraded', 'claim', `她自称「${claims.join('、')}」，但这一轮没有任何成功产物`);
         log(`[verify] 声称「${claims.join('、')}」但产物账本为空`);
       } else {
-        const bad = artifacts.map((a) => ({ a, v: artifactsMod.verify(a) })).filter((x) => !x.v.ok);
+        const bad = good.map((a) => ({ a, v: artifactsMod.verify(a) })).filter((x) => !x.v.ok);
         if (bad.length) {
-          statusMod.mark('failed', 'claim', `产物对不上：` + bad.map((b) => b.a.component + '/' + b.a.action + '：' + b.v.reason).join(' | '));
+          statusMod.mark('failed', 'claim', '产物对不上：' + bad.map((b) => b.a.component + '/' + b.a.action + '：' + b.v.reason).join(' | '));
           log(`[verify] 产物核对失败：` + bad.map((b) => b.v.reason).join(' | '));
         } else {
-          statusMod.mark('ok', 'claim', `「${claims.join('、')}」对应 ${artifacts.length} 条产物，且都在`);
+          statusMod.mark('ok', 'claim', `「${claims.join('、')}」对应 ${good.length} 条产物，且都在`);
         }
       }
     }
@@ -595,6 +606,9 @@ function startSelfApi() {
         if (mid) {
           sentLog.push({ id: String(mid), text: String(text), at: Date.now(), key });
           artifactsMod.record('qq', 'send', key, String(text).slice(0, 40));
+        } else {
+          artifactsMod.record('qq', 'failed', key, '发送没有返回 messageId', false);
+          log(`[tool-send] ${key} 没拿到 messageId，可能没发出去`);
         }
         log(`[tool-send] ${key}: ${String(text).slice(0, 40)}`);
         // 发出去的话要能听懂：太短或者没有来由，让她自己补一句上下文
