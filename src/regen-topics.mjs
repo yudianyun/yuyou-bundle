@@ -77,16 +77,19 @@ function promptFor(batch) {
     it.note ? `我读的时候记下：${it.note}` : '',
   ].filter(Boolean).join('\n')).join('\n\n');
 
-  return `下面是几段我读过的原文。对每一条，用我自己的口吻写三样：
+  return `下面是几段我读过的原文。对每一条，用我自己的口吻写四样：
 
-1. want：我想接着聊的那句话（≤40 字，从原文里某个具体的点出发，不要总结全书）
-2. ask：我想反问对方的一句话（≤30 字，具体，能接话）
-3. why：我为什么想说这个（≤30 字，第一人称，说清是原文里哪一点打动我）
+1. scene：这段里到底发生了什么／在说什么（≤60 字，**要具体到人、事、动作**，
+   像"他拿命去赌，对面先软了"这样。不要抽象成主题，不要写"讨论了……"）
+2. want：我想接着聊的那句（≤40 字，从上面那个具体场面出发）
+3. ask：我想反问对方的一句（≤30 字，具体，能接话）
+4. why：我为什么想说这个（≤30 字，第一人称，说清原文里哪一点打动我）
 
 要求：
-- 必须扣住上面给的原文，不要另编内容
+- scene 必须能让没读过的人也听懂发生了什么，这是最要紧的一项
+- 必须扣住上面给的原文，不要另编内容；书名用我给的，别自己换
 - 不要写成读后感，不要用"这段话告诉我们"这类腔调
-- 只要 JSON 数组，每项 {"i":序号,"want":"","ask":"","why":""}，不要别的字
+- 只要 JSON 数组，每项 {"i":序号,"scene":"","want":"","ask":"","why":""}，不要别的字
 
 ${list}`;
 }
@@ -136,7 +139,7 @@ async function main() {
       if (!Number.isInteger(idx) || idx < 0 || idx >= batch.length) continue;
       const it = batch[idx];
       if (!g.want) continue;
-      out.push({ ...it, want: String(g.want).slice(0, 60), ask: String(g.ask || '').slice(0, 60), why: String(g.why || '').slice(0, 60) });
+      out.push({ ...it, scene: String(g.scene || '').slice(0, 80), want: String(g.want).slice(0, 60), ask: String(g.ask || '').slice(0, 60), why: String(g.why || '').slice(0, 60) });
       n += 1;
     }
     console.log(`拿到 ${n} 条`);
@@ -183,11 +186,11 @@ async function main() {
   const memory = new Memory({ root: ROOT, config: { ...cfg, log: () => {} } });
   let wrote = 0;
   for (const t of out) {
-    const chat = `《${t.book}》原文「${t.excerpt.slice(0, 60)}」——我想接着说：${t.want}（因为：${t.why || '原文里那一点' }）`;
+    const chat = `《${t.book}》场景：${t.scene || '原文里那一段'}；我想接着说：${t.want}（因为：${t.why || '原文里那一点'}）`;
     memory.append({ key: KEY, who: '想聊', text: chat.slice(0, 240), isSelf: false });
     wrote += 1;
     if (t.ask) {
-      memory.append({ key: KEY, who: '想问', text: `《${t.book}》——想问：${t.ask}`.slice(0, 200), isSelf: false });
+      memory.append({ key: KEY, who: '想问', text: `《${t.book}》场景：${t.scene || ''}；想问：${t.ask}`.slice(0, 220), isSelf: false });
       wrote += 1;
     }
   }

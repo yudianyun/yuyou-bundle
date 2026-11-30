@@ -1004,6 +1004,39 @@ async function learnSlang() {
 setInterval(() => { void learnSlang(); }, 6 * 3600 * 1000);
 setTimeout(() => { void learnSlang(); }, 30000);
 
+// 图片也跟着记忆散：超过保留期的删掉，消息上的引用一起清
+function cleanupMedia() {
+  const keep = cfg.behavior.mediaKeepMs ?? 3 * 24 * 3600 * 1000;
+  const dir = path.join(STATE_DIR, 'media');
+  let removed = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      const p = path.join(dir, f);
+      try {
+        if (Date.now() - fs.statSync(p).mtimeMs > keep) { fs.unlinkSync(p); removed += 1; }
+      } catch {}
+    }
+  } catch {}
+  // 消息上的引用一并清掉，否则状态文件会一直指着不存在的文件
+  let refs = 0;
+  for (const conv of Object.values(state.conversations || {})) {
+    for (const m of conv.messages || []) {
+      if (!Array.isArray(m.media) || !m.media.length) continue;
+      const before = m.media.length;
+      m.media = m.media.filter((r) => {
+        try { return fs.existsSync(r.file) && Date.now() - (r.at || 0) <= keep; } catch { return false; }
+      });
+      refs += before - m.media.length;
+    }
+  }
+  if (removed || refs) {
+    saveState();
+    log(`[media] 清理：删掉 ${removed} 张图、${refs} 条失效引用`);
+  }
+}
+setTimeout(cleanupMedia, 120 * 1000);
+setInterval(cleanupMedia, 12 * 3600 * 1000);
+
 // 好奇心：定期从没问过的记忆里长出新问题（想聊会长，想问不该停着）
 async function growCuriosity() {
   try {

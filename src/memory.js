@@ -133,7 +133,14 @@ export class Memory {
       const base = { vivid: 0.01, clear: 0.05, fuzzy: 0.18, trace: 0.45, forgotten: 0.85 }[clarity] ?? 0.5;
       const rarity = 1 + 0.4 * (1 - imp / 100);      // 不重要 → 更容易忘
       const keep = 1 / (1 + 0.35 * (hits - 1));       // 反复提过 → 不容易忘
-      const p = Math.min(0.95, Math.max(0, base * rarity * keep));
+      let p = base * rarity * keep;
+      // 问题会散：问不出口的东西，放得越久越淡；但概率要低，别把好奇心清成一片空白
+      if (r.who === '想问' || r.who === '想聊') {
+        const ageDays = Math.max(0, (now - Date.parse(r.at || 0)) / 86400000);
+        p += Math.min(0.2, ageDays * 0.015);
+        p = Math.min(0.35, p);
+      }
+      p = Math.min(0.95, Math.max(0, p));
       if (Math.random() < p) { dropped += 1; continue; }
       // 重复内容合并（同 key 同前缀），提到次数+1
       const sig = `${r.key}|${String(r.text).slice(0, 24)}`;

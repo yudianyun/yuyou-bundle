@@ -61,6 +61,7 @@ export class PromptBuilder {
           .replace(/原文「[^」]*」/, '')
           .replace(/^——/, '')
           .replace(/^(我想接着说|想问)[:：]/, '')
+          .replace(/[；;]\s*(我想接着说|想问)[:：]/g, '；')
           .trim();
         return `${book ? `《${book}》` : ''}${book ? '：' : ''}${rest}`.slice(0, 160);
       };
