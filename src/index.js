@@ -703,6 +703,16 @@ function startSelfApi() {
         return;
       }
       // 手动催一次（调试/兜底用）
+      // 手动触发一次唤醒（测试主动开口用；proactive=true 走真正的主动路径）
+      if (u.pathname === '/wake' && req.method === 'POST') {
+        const { key, proactive } = await readBody();
+        if (!key) return json({ ok: false, error: 'key 要' }, 400);
+        log(`[wake:manual] ${key} proactive=${Boolean(proactive)}`);
+        setTimeout(() => {
+          void react(key, { proactive: Boolean(proactive) }).catch((e) => log('[wake:manual 失败]', e?.message ?? e));
+        }, 50);
+        return json({ ok: true, key, proactive: Boolean(proactive) });
+      }
       if (u.pathname === '/nudge' && req.method === 'POST') {
         const { key } = await readBody();
         if (!key) return json({ ok: false, error: 'key 要' }, 400);
