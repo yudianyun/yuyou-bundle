@@ -44,13 +44,3 @@
           - id: qq-tool-restrict
             name: yuyou-bundle/qq-tool-restrict.mjs
             config: {}
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              pluginIds:
-                - compaction-basic
-                - tool-result-pruner
