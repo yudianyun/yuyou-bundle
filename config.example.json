@@ -60,7 +60,8 @@
         "probability": 0.05,
         "idleMinutes": 180
       }
-    }
+    },
+    "proactiveCooldownMs": 7200000
   },
   "guard": {
     "enabled": true,

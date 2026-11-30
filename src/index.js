@@ -488,6 +488,9 @@ async function reactInner(key, opts = {}) {
     }
   }
 
+  // 主动开口过就记一笔：否则 lastIncomingAt 不变，下次检查她仍然'闲了几个钟头'
+  if (opts.proactive && !DRY && sentCount > 0) conv.lastProactiveAt = Date.now();
+
   // 她这一轮如果聊到了话题池里的东西，给那条话题记一功
   if (prompt._lastTopics) {
     const hits = topicsMod.markReply(finalText, prompt._lastTopics);
@@ -845,7 +848,12 @@ function scheduleProactive() {
       for (const [key, conv] of Object.entries(state.conversations)) {
         if (!allowed.includes(String(key).split(':')[1])) continue;
         const p = proactiveProfileOf(key);
-        const idle = Date.now() - (conv.lastIncomingAt || 0);
+        const now = Date.now();
+        // 主动消息要冷却：她发过之后对方的 lastIncomingAt 不会变，
+        // 只用 idle 判断会让她每个检查周期都够条件（实测 22 分钟连发两次）
+        const cooldown = cfg.behavior.proactiveCooldownMs ?? 2 * 3600 * 1000;
+        if (now - (conv.lastProactiveAt || 0) < cooldown) continue;
+        const idle = now - Math.max(conv.lastIncomingAt || 0, conv.lastProactiveAt || 0);
         if (idle < p.idleMinutes * 60 * 1000) continue;
         if (p.probability <= 0) continue;
         candidates.push({ key, idle, weight: p.probability });
