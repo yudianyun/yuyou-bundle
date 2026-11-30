@@ -69,6 +69,47 @@ function convOf(key) {
   return state.conversations[key];
 }
 
+/** 把收到的图存到磁盘：历史里只留引用，之后还能取回来 */
+function saveIncomingMedia(key, messageId, media) {
+  const dir = path.join(STATE_DIR, 'media');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  const out = [];
+  for (const [i, m] of (media || []).entries()) {
+    if (!m?.buffer) continue;
+    const mime = (() => {
+      const b = m.buffer;
+      if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+      if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';
+      if (b[0] === 0x47 && b[1] === 0x49) return 'image/gif';
+      if (b.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+      return 'image/jpeg';
+    })();
+    const suffix = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' })[mime] || 'jpg';
+    const name = `${String(messageId || Date.now()).replace(/[^\w]/g, '')}-${i}.${suffix}`;
+    const file = path.join(dir, name);
+    try {
+      fs.writeFileSync(file, m.buffer);
+      out.push({ file, mime, at: Date.now(), bytes: m.buffer.length });
+    } catch {}
+  }
+  return out;
+}
+
+/** 按消息里的引用把图读回来（历史里翻图用） */
+function loadStoredMedia(refs, ttlMs) {
+  const now = Date.now();
+  const out = [];
+  for (const r of refs || []) {
+    if (!r?.file) continue;
+    if (ttlMs && now - (r.at || 0) > ttlMs) continue;
+    try {
+      const buffer = fs.readFileSync(r.file);
+      if (buffer.length > 200) out.push({ buffer, mime: r.mime || 'image/jpeg', at: r.at });
+    } catch {}
+  }
+  return out;
+}
+
 /** 记一条进来（带 seq），并进未读队列 */
 function pushIncoming(conv, msg) {
   conv.unread ??= [];
@@ -256,6 +297,17 @@ async function reactInner(key, opts = {}) {
   let turnId = null;
   try {
     const mediaTtl = cfg.behavior.mediaTtlMs ?? 10 * 60 * 1000;
+    const histTtl = cfg.behavior.mediaHistoryTtlMs ?? 24 * 3600 * 1000;
+    // 历史里翻图：对方说"那张图/看看/什么意思"时，把最近消息里的图取回来
+    const talkAboutImage = /那张图|这张图|看图|看看图|图上|图里|图片|发的那/.test(String(conv.messages.filter((x) => !x.isSelf).slice(-2).map((x) => x.text).join(' ')));
+    if (!(conv.pendingMedia || []).length && talkAboutImage) {
+      const recentRefs = conv.messages.slice(-6).flatMap((x) => x.media || []).slice(-2);
+      const stored = loadStoredMedia(recentRefs, histTtl);
+      if (stored.length) {
+        conv.pendingMedia = stored;
+        log(`[media] 从历史取回 ${stored.length} 张图（对方在问图）`);
+      }
+    }
     const rawMedia = (conv.pendingMedia || []).filter((m) => !m.at || Date.now() - m.at < mediaTtl);
     conv.pendingMedia = [];
     // 同一张图只传一次
@@ -762,12 +814,13 @@ const onebot = new OneBot({
         log(`[inbox] ${m.key} 这条没有任何内容，跳过`);
         return;
       }
+      const savedMedia = norm.media.length ? saveIncomingMedia(m.key, m.messageId, norm.media) : [];
       if (norm.media.length) {
-        conv.pendingMedia = norm.media.map((m) => ({ ...m, at: Date.now() }));
-        log(`[inbox] ${m.key} 带 ${norm.media.length} 张图`);
+        conv.pendingMedia = norm.media.map((mm) => ({ ...mm, at: Date.now() }));
+        log(`[inbox] ${m.key} 带 ${norm.media.length} 张图（已存盘 ${savedMedia.length} 张）`);
       }
       if (norm.notes.length) log(`[inbox] ${m.key} ${norm.notes.join(',')}`);
-      pushIncoming(conv, { from: m.sender, userId: m.userId, text: norm.text, messageId: m.messageId });
+      pushIncoming(conv, { from: m.sender, userId: m.userId, text: norm.text, messageId: m.messageId, media: savedMedia });
       conv.lastIncomingAt = Date.now();
       saveState();
       log(`[recv] ${m.key} ${m.sender}: ${norm.text.slice(0, 60)}`);

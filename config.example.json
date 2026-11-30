@@ -62,7 +62,8 @@
       }
     },
     "proactiveCooldownMs": 7200000,
-    "mediaTtlMs": 600000
+    "mediaTtlMs": 600000,
+    "mediaHistoryTtlMs": 86400000
   },
   "guard": {
     "enabled": true,
