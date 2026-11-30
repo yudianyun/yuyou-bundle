@@ -208,5 +208,56 @@ export function sourceOf(topicText) {
   return { book, excerpt: '', note: '', matched: false };
 }
 
-export const topicsState = { pick, markReply, sourceOf, FILE };
+
+// ── 从整张记忆里挑，而不是只查"想聊"那两个桶 ────────────
+// 训练成果是分层的（想过/读过/知道/学会/心情…），新东西不断进来。
+// 只从固定池子里轮换，等于把记忆当成一份不更新的清单。
+const LAYER_WEIGHT = {
+  读过: 1.0, 想聊: 1.0, 想过: 0.85, 想问: 0.85,
+  知道: 0.7, 学会: 0.65, 心情: 0.5, 说法: 0.5,
+};
+const LAYERS_CHAT = ['读过', '想聊', '想过', '知道', '学会', '说法'];
+const LAYERS_ASK = ['想问'];   // 问句只在「想问」这层，别的层是陈述，硬当问题会怪
+
+/**
+ * 从记忆行里挑一条。传进来的必须已经过滤掉"她自己的话"。
+ * @param {Array<{who,text,at,importance}>} rows
+ * @param {{layers:string[], now?:number}} opts
+ */
+export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } = {}) {
+  const cands = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const text = String(r.text || '').trim();
+    if (text.length < 8) continue;
+    const base = LAYER_WEIGHT[r.who];
+    if (!base) continue;
+    if (!layers.includes(r.who)) continue;
+
+    const e = entryOf(text);
+    if (now - (e.lastSeen || 0) < COOLDOWN_MS) continue;
+
+    const at = Date.parse(r.at || '') || 0;
+    const ageDays = at ? (now - at) / 86400000 : 30;
+    const fresh = Math.exp(-ageDays / 14);          // 越新越优先，两周衰减到 1/e
+    const imp = (Number(r.importance) || 50) / 100;
+    const untouched = Math.max(0, 0.3 - (e.surfaced || 0) * 0.08);
+    const talkedPenalty = Math.min(0.3, (e.spoken || 0) * 0.1);
+
+    cands.push({ text, score: base * (fresh * 0.5 + imp * 0.3 + untouched) - talkedPenalty });
+  }
+
+  if (!cands.length) return '';
+  cands.sort((a, b) => b.score - a.score);
+  const top = cands.slice(0, 4);
+  const chosen = top[Math.floor(Math.random() * top.length)];
+  const e = entryOf(chosen.text);
+  e.surfaced = (e.surfaced || 0) + 1;
+  e.lastSeen = now;
+  save();
+  return chosen.text;
+}
+
+export const LAYERS = { chat: LAYERS_CHAT, ask: LAYERS_ASK };
+
+export const topicsState = { pick, pickFromMemory, markReply, sourceOf, LAYERS, FILE };
 export default topicsState;
