@@ -26,6 +26,8 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
+LIVE_DIR = os.environ.get('YUYOU_DATA') or _DATA
+
 # 落盘位置由环境变量决定，默认落在包目录下的 data/（与 mcp/paths.js 同一套规则）
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _DATA = os.environ.get("YUYOU_DATA") or os.path.join(os.path.dirname(_HERE), "data")
@@ -92,6 +94,30 @@ def _rows_chat():
                 "who": "我" if m.get("isSelf") else (m.get("sender") or "对方"),
                 "text": str(text)[:300],
                 "when": (m.get("time") or 0) / 1000.0,
+                "importance": 0.45,
+            })
+    return rows
+
+
+def _rows_live():
+    """桥接自己的活状态：state.json（迁移后所有对话都写这里）"""
+    rows = []
+    p = os.path.join(LIVE_DIR, "state.json")
+    try:
+        d = json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return rows
+    for key, st in (d.get("conversations") or {}).items():
+        for m in (st.get("messages") or []):
+            t = (m or {}).get("text")
+            if not t:
+                continue
+            at = (m.get("at") or 0) / 1000.0
+            rows.append({
+                "space": "chat",
+                "who": "我" if m.get("isSelf") else (m.get("from") or "对方"),
+                "text": str(t)[:300],
+                "when": at or None,
                 "importance": 0.45,
             })
     return rows
@@ -192,7 +218,7 @@ def _useful(text):
 
 
 def all_rows():
-    rows = _rows_chat() + _rows_diary() + _rows_effect() + _rows_card()
+    rows = _rows_live() + _rows_chat() + _rows_diary() + _rows_effect() + _rows_card()
     return [r for r in rows if _useful(r.get("text"))]
 
 
