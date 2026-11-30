@@ -25,6 +25,7 @@ import { judgeMoodEvent } from './mood-judge.js';
 import { refreshIdentityFile } from './identity.js';
 import statusMod from '../mcp/status.js';
 import artifactsMod from '../mcp/artifacts.js';
+import { claimsOf } from './claims.js';
 import { turnlog } from './turnlog.js';
 
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
@@ -45,6 +46,8 @@ const statePath = path.join(STATE_DIR, 'state.json');
 let state = { conversations: {} };
 try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch {}
 const sentLog = [];   // 她最近发出去的：{id, text, at, key}
+
+
 
 let lastSaveErrorAt = 0;
 const saveState = () => {
@@ -370,13 +373,14 @@ async function reactInner(key, opts = {}) {
         if (/^\[语音\]/.test(seg)) {
           const said = seg.replace(/^\[语音\]\s*/, '');
           const wav = await speak(said);
-          if (wav) await onebot.sendVoice(key, wav);
+          if (wav) { await onebot.sendVoice(key, wav); artifactsMod.record('voice', 'sent', key, said.slice(0, 40)); }
           else await onebot.send(key, said);
           sentCount += 1;
           log(`[send:voice] ${key}: ${said.slice(0, 30)}`);
         } else if (/^\[图\].*http/i.test(seg)) {
           const url = seg.replace(/^\[图\]\s*/, '');
           await onebot.sendImage(key, url);
+          artifactsMod.record('media', 'image', key, String(url).slice(0, 60));
           sentCount += 1;
           log(`[send:image] ${key}: ${url.slice(0, 50)}`);
         } else {
@@ -444,7 +448,8 @@ async function reactInner(key, opts = {}) {
     try {
       const peerMsg = conv.messages.filter((m) => !m.isSelf).slice(-1)[0];
       if (peerMsg?.text) memory.append({ key, who: peerMsg.from || '对方', text: peerMsg.text, isSelf: false });
-      memory.append({ key, who: '我', text: finalText, isSelf: true });
+      const memEntry = memory.append({ key, who: '我', text: finalText, isSelf: true });
+      if (memEntry) artifactsMod.record('memory', 'append', memory.file || '', finalText.slice(0, 60));
     } catch (e) {
       log('[memory] 写入失败：', e?.message ?? e);
     }
@@ -452,15 +457,20 @@ async function reactInner(key, opts = {}) {
   // 产物核对：她声称做了的事，和这一轮真实发生的副作用对一遍。
   // 账本由工具自己写，不由她填写——被检查者不能同时是记录者。
   if (!DRY) {
-    const CLAIM = /(画好了|画完了|画了张|记下了|记下来了|写进日记|写了日记|发到空间|发条说说)/;
-    const hit = finalText.match(CLAIM);
-    if (hit) {
+    const claims = claimsOf(finalText);
+    if (claims.length) {
       const artifacts = artifactsMod.since(t0);
       if (!artifacts.length) {
-        statusMod.mark('degraded', 'claim', `她自称「${hit[1]}」，但这一轮没有任何产物记录`);
-        log(`[verify] 声称「${hit[1]}」但产物账本为空`);
+        statusMod.mark('degraded', 'claim', `她自称「${claims.join('、')}」，但这一轮没有任何产物记录`);
+        log(`[verify] 声称「${claims.join('、')}」但产物账本为空`);
       } else {
-        statusMod.mark('ok', 'claim', `「${hit[1]}」对应 ${artifacts.length} 条产物：` + artifacts.map((a) => a.component + '/' + a.action).join(','));
+        const bad = artifacts.map((a) => ({ a, v: artifactsMod.verify(a) })).filter((x) => !x.v.ok);
+        if (bad.length) {
+          statusMod.mark('failed', 'claim', `产物对不上：` + bad.map((b) => b.a.component + '/' + b.a.action + '：' + b.v.reason).join(' | '));
+          log(`[verify] 产物核对失败：` + bad.map((b) => b.v.reason).join(' | '));
+        } else {
+          statusMod.mark('ok', 'claim', `「${claims.join('、')}」对应 ${artifacts.length} 条产物，且都在`);
+        }
       }
     }
   }
@@ -606,6 +616,7 @@ function startSelfApi() {
         const { key, url } = await readBody();
         if (!key || !url) return json({ ok: false, error: 'key 和 url 都要' }, 400);
         await onebot.sendImage(key, String(url));
+        artifactsMod.record('media', 'image', key, String(url).slice(0, 60));
         return json({ ok: true });
       }
       // 发表情
@@ -623,6 +634,7 @@ function startSelfApi() {
         }
         const seg = [{ type: 'mface', data: { emoji_id: String(emojiId), key: String(emojiId), summary: '[表情]' } }];
         await onebot.sendSegments(key, seg);
+        artifactsMod.record('sticker', 'sent', key, String(emojiId));
         return json({ ok: true });
       }
       // 发语音
@@ -632,6 +644,7 @@ function startSelfApi() {
         const wav = await speak(String(text).slice(0, 120));
         if (!wav) return json({ ok: false, error: '合成失败' }, 500);
         await onebot.sendVoice(key, wav);
+        artifactsMod.record('voice', 'sent', key, String(text).slice(0, 40));
         return json({ ok: true });
       }
       // 手动催一次（调试/兜底用）

@@ -62,4 +62,30 @@ function since(ts) {
   }
 }
 
-module.exports = { record, since, file };
+/**
+ * 核对一条产物是否还在、还对不对得上。
+ * 发出去的东西（图片/语音/说说）本地核不了，标 unverifiable，不算失败。
+ */
+function verify(rec) {
+  try {
+    const kind = rec.component + '/' + rec.action;
+    if (kind === 'draw/saved') {
+      if (!fs.existsSync(rec.ref)) return { ok: false, reason: '图片文件不在了' };
+      const st = fs.statSync(rec.ref);
+      if (st.size < 500) return { ok: false, reason: '图片只有 ' + st.size + ' 字节' };
+      return { ok: true };
+    }
+    if (kind === 'diary/write' || kind === 'memory/append') {
+      if (!fs.existsSync(rec.ref)) return { ok: false, reason: '文件不在了：' + rec.ref };
+      const txt = fs.readFileSync(rec.ref, 'utf8');
+      const probe = String(rec.detail || '').slice(0, 12);
+      if (probe && !txt.includes(probe)) return { ok: false, reason: '文件里找不到写下的内容' };
+      return { ok: true };
+    }
+    return { ok: true, unverifiable: true };
+  } catch (e) {
+    return { ok: false, reason: String(e && e.message ? e.message : e) };
+  }
+}
+
+module.exports = { record, since, verify, file };
