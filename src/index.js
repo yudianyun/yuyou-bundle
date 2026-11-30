@@ -26,6 +26,7 @@ import { refreshIdentityFile } from './identity.js';
 import statusMod from '../mcp/status.js';
 import artifactsMod from '../mcp/artifacts.js';
 import { claimsOf } from './claims.js';
+import topicsMod from './topics.js';
 import { turnlog } from './turnlog.js';
 
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
@@ -485,6 +486,12 @@ async function reactInner(key, opts = {}) {
         }
       }
     }
+  }
+
+  // 她这一轮如果聊到了话题池里的东西，给那条话题记一功
+  if (prompt._lastTopics) {
+    const hits = topicsMod.markReply(finalText, prompt._lastTopics);
+    if (hits.length) log(`[topics] 聊到了：${hits.join('、')}`);
   }
 
   turnlog.end(turnId, 'ok');

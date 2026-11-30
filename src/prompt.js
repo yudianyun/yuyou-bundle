@@ -11,6 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { pick as pickTopic } from './topics.js';
 
 const DAYPART = (h) =>
   h < 5 ? '深夜' : h < 8 ? '清早' : h < 11 ? '上午' : h < 13 ? '中午'
@@ -48,22 +49,16 @@ export class PromptBuilder {
       const rows = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => {
         try { return JSON.parse(l); } catch { return null; }
       }).filter(Boolean);
-      // 轮换：同一会话里也别老是那一条（原来用 sessionSeed 做哈希，一个会话内永远是同一条）
-      const used = new Set(this._recentTopics || []);
+      // 话题有状态：冷却、聊过的降权、全新的优先（见 src/topics.js）
       const pick = (who) => {
-        const pool = rows.filter((r) => r.who === who && r.text);
+        const pool = rows.filter((r) => r.who === who && r.text).map((r) => String(r.text));
         if (!pool.length) return '';
-        const fresh = pool.filter((r) => !used.has(r.text));
-        const arr = fresh.length ? fresh : pool;
-        const slice = Math.floor(Date.now() / 600000);
-        const t = String(arr[(slice + who.length) % arr.length].text).slice(0, 80);
-        used.add(t);
-        this._recentTopics = [...used].slice(-10);
-        return t;
+        return pickTopic(pool).slice(0, 80);
       };
       const chat = pick('想聊');
       const ask = pick('想问');
       if (!chat && !ask) return null;
+      this._lastTopics = { chat, ask };   // 留给桥接判断'她到底聊起来没有'
       return { chat, ask };
     } catch {
       return null;
