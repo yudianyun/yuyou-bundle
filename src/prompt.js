@@ -50,10 +50,24 @@ export class PromptBuilder {
         try { return JSON.parse(l); } catch { return null; }
       }).filter(Boolean);
       // 话题有状态：冷却、聊过的降权、全新的优先（见 src/topics.js）
+      // 记忆里存的是「《书》原文「…」——我想接着说：X（因为：Y）」，
+      // 摆到她跟前时去掉原文片段：中文对话里夹一段英文读起来很怪，
+      // 而"哪本书 + 我为什么想说"才是需要她知道的部分。
+      const slim = (text) => {
+        const t = String(text || '');
+        const book = (t.match(/^《([^》]+)》/) || [])[1];
+        const rest = t
+          .replace(/^《[^》]+》/, '')
+          .replace(/原文「[^」]*」/, '')
+          .replace(/^——/, '')
+          .replace(/^(我想接着说|想问)[:：]/, '')
+          .trim();
+        return `${book ? `《${book}》` : ''}${book ? '：' : ''}${rest}`.slice(0, 160);
+      };
       const pick = (who) => {
         const pool = rows.filter((r) => r.who === who && r.text).map((r) => String(r.text));
         if (!pool.length) return '';
-        return pickTopic(pool).slice(0, 80);
+        return slim(pickTopic(pool));
       };
       const chat = pick('想聊');
       const ask = pick('想问');
