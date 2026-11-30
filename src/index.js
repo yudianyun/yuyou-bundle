@@ -28,6 +28,7 @@ import artifactsMod from '../mcp/artifacts.js';
 import { claimsOf } from './claims.js';
 import topicsMod from './topics.js';
 import { turnlog } from './turnlog.js';
+import { growQuestions } from './curiosity.js';
 
 const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
 const IS_MAIN = /index\.js$/.test(process.argv[1] || '');
@@ -1002,6 +1003,18 @@ async function learnSlang() {
 }
 setInterval(() => { void learnSlang(); }, 6 * 3600 * 1000);
 setTimeout(() => { void learnSlang(); }, 30000);
+
+// 好奇心：定期从没问过的记忆里长出新问题（想聊会长，想问不该停着）
+async function growCuriosity() {
+  try {
+    const r = await growQuestions({ dsh, memory, root: ROOT, log, limit: 6, batch: 6 });
+    if (r.asked) log(`[curiosity] 想问题：新问出 ${r.asked} 个`);
+  } catch (e) {
+    log('[curiosity] 失败：', e?.message ?? e);
+  }
+}
+setTimeout(() => { void growCuriosity(); }, 90 * 1000);
+setInterval(() => { void growCuriosity(); }, 2 * 3600 * 1000);
 
 // 身份卡：每天重建一次
 function rebuildIdentity() {
