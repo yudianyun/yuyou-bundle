@@ -19,7 +19,7 @@ const readline = require('readline');
 const { execFile } = require('child_process');
 const PKG = path.dirname(__dirname);   // 包根目录
 
-const { PYTHON: PY, MEM_ENGINE: ENGINE, INDEX, STATE, CHAR, DIARY } = require('./paths');
+const { PYTHON: PY, MEM_ENGINE: ENGINE, INDEX, DATA, STATE, CHAR, DIARY } = require('./paths');
 
 /** 调本地向量引擎；失败就返回 null，调用方退回字面检索 */
 function vectorSearch(query, space, limit) {
@@ -81,9 +81,28 @@ function readLines(p) {
 }
 
 function loadChat() {
+  // 桥接自己的活状态：<data>/state.json（迁移后所有对话都写这里）
+  const live = readJson(path.join(DATA, 'state.json'), {});
+  const rows = [];
+  let hasLive = false;
+  for (const [key, st] of Object.entries(live.conversations || {})) {
+    for (const m of (st.messages || [])) {
+      if (!m || !m.text) continue;
+      hasLive = true;
+      const t = Number(m.at) || 0;
+      rows.push({
+        space: 'chat',
+        when: t > 1e12 ? t / 1000 : (t || null),
+        key,
+        who: m.isSelf ? '我' : (m.from || '对方'),
+        text: String(m.text).slice(0, 300),
+      });
+    }
+  }
+  if (hasLive) return rows;
+  // 兜底：SurfCore 时代的旧快照（迁移后就不再更新了，只当历史用）
   const d = readJson(path.join(STATE, 'social-v2.json'), {});
   const convs = d.conversations || {};
-  const rows = [];
   for (const [key, st] of Object.entries(convs)) {
     for (const m of (st.recentMessages || [])) {
       if (!m || !m.text) continue;

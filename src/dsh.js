@@ -197,15 +197,43 @@ export class DshClient {
     }));
   }
 
-  /** 按文件头判断图片真实类型（DSH 会校验，写错就拒） */
-  static sniffMime(buf) {
-    if (!buf || buf.length < 12) return 'image/jpeg';
+  /** 按文件头判断图片真实类型（DSH 会校验，写错就拒）；认不出来就返回 null，不要瞎猜成 jpeg */
+  static sniffMime(input) {
+    const buf = Buffer.isBuffer(input) ? input : (input instanceof Uint8Array ? Buffer.from(input) : null);
+    if (!buf || buf.length < 12) return null;
     if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
     if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
     if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
     if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
     if (buf[0] === 0x42 && buf[1] === 0x4d) return 'image/bmp';
-    return 'image/jpeg';
+    return null;
+  }
+
+  /**
+   * 把一张待发的图变成 DSH 认的附件块。
+   *
+   * DSH 的准入很死：解码后必须能原样重新编码（canonical base64），
+   * 而且声明的类型必须和字节对得上。任何一项不过，整条 prompt 都会被拒——
+   * 也就是说**一张坏图能让她这轮完全不回话**。所以这里宁可丢图，也不产半成品。
+   */
+  static imageBlock(m, index = 0) {
+    const raw = m && m.buffer;
+    if (!raw) return null;
+    let buf = null;
+    if (Buffer.isBuffer(raw)) buf = raw;
+    else if (raw instanceof Uint8Array) buf = Buffer.from(raw);
+    else if (typeof raw === 'string') buf = Buffer.from(raw.replace(/^data:[^,]*,/, ''), 'base64');
+    // 状态落盘再读回来，Buffer 会变成 { type:'Buffer', data:[...] }
+    else if (raw.type === 'Buffer' && Array.isArray(raw.data)) buf = Buffer.from(raw.data);
+    else return null;
+    if (buf.length < 200) return null;
+    const mime = DshClient.sniffMime(buf);
+    if (!mime) return null;
+    const data = buf.toString('base64');
+    // 往返校验：过不了这条就别送，送了就是整轮作废
+    if (Buffer.from(data, 'base64').toString('base64') !== data) return null;
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp' }[mime];
+    return { type: 'image', mediaType: mime, data, name: `qq-image-${index + 1}.${ext}` };
   }
 
   // ── 一轮对话 ──────────────────────────────────────────────
@@ -231,33 +259,34 @@ export class DshClient {
         }
       }, timeoutMs);
     });
-    // 图片按 DSH 的格式塞进去（格式来自 SurfCore 源码实测）：
-    //   { type:'image', mediaType, data(base64), name }
+    // 图片按 DSH 的格式塞进去；不过关的图直接丢掉，绝不拼半成品
     const content = [{ type: 'text', text: promptText }];
     let okCount = 0;
     for (const [i, m] of (Array.isArray(media) ? media : []).entries()) {
-      if (!m?.buffer) continue;
-      // 坏字节（空/太小/不是图片）直接跳过，否则 DSH 会整条拒绝
-      if (m.buffer.length < 200) continue;
-      const mime = DshClient.sniffMime(m.buffer);
-      if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(mime)) continue;
+      const block = DshClient.imageBlock(m, i);
+      if (!block) continue;
       okCount += 1;
-      content.push({
-        type: 'image',
-        mediaType: mime,
-        data: m.buffer.toString('base64'),
-        name: `qq-image-${i + 1}.${mime.split('/')[1] || 'jpg'}`,
-      });
+      content.push(block);
     }
-    if (okCount === 0 && (Array.isArray(media) && media.length)) {
+    if (okCount === 0 && Array.isArray(media) && media.length) {
       log?.(`[dsh] ${media.length} 张图都没通过校验，按没有图发`);
     }
-    await this.rpc('session.prompt', {
-      sessionId,
-      requestId: randomUUID(),
-      mode: 'queue',
-      content,
-    });
+    const request = { sessionId, requestId: randomUUID(), mode: 'queue', content };
+    try {
+      await this.rpc('session.prompt', request);
+    } catch (err) {
+      // 图被拒不该连累整轮对话：去掉图重发一次
+      if (okCount > 0 && /attachment-invalid|canonical base64/i.test(String(err && err.message))) {
+        log?.(`[dsh] 图被拒（${String(err.message).slice(0, 60)}），改成纯文字重发`);
+        await this.rpc('session.prompt', {
+          ...request,
+          requestId: randomUUID(),
+          content: [{ type: 'text', text: promptText }],
+        });
+      } else {
+        throw err;
+      }
+    }
     return wait;
   }
 }
