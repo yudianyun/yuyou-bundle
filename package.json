@@ -1,0 +1,45 @@
+{
+  "name": "yuyou-bundle",
+  "version": "0.1.0",
+  "description": "把 DSH 接进 QQ：桥接 + 12 个 MCP 工具 + QQ 会话预设。从 SurfCore 发展而来。",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./qq-tool-restrict.mjs": "./qq-tool-restrict.mjs"
+  },
+  "license": "MIT",
+  "author": "yuyou contributors",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "qq",
+    "onebot",
+    "snowluma",
+    "agent"
+  ],
+  "files": [
+    "lib",
+    "src",
+    "mcp",
+    "presets",
+    "scripts",
+    "docs",
+    "cordis.patch.yml",
+    "LICENSE",
+    "NOTICE-SurfCore.md",
+    "roles",
+    "config.example.json"
+  ],
+  "scripts": {
+    "prepare": "node scripts/install.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml",
+        "./presets/qq-chat-v2.yml"
+      ]
+    }
+  }
+}

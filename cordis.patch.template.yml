@@ -1,0 +1,102 @@
+# 由 scripts/install.mjs 生成：模板里的包路径占位符会被换成真实绝对路径。
+# MCP 的 args 必须是绝对路径，所以发布包里存的是模板。
+- insert:
+    - id: yuyou-bundle
+      name: yuyou-bundle
+      config: {}
+    - id: snowluma
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: snowluma
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-qq-self.mjs'
+    - id: snowluma-host
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: snowluma-host
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-gateway-status.mjs'
+    - id: web-search-safe
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: web-search-safe
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-search.mjs'
+    - id: draw
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: draw
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-draw.js'
+    - id: memory
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: memory
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-memory.js'
+    - id: channel
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: channel
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-channel.js'
+    - id: qzone
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: qzone
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-qzone.js'
+    - id: diary
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: diary
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-diary.js'
+    - id: media
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: media
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-media.js'
+    - id: bili
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: bili
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-bili.js'
+    - id: self
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: self
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-self.js'
+    - id: video
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: video
+        transport: stdio
+        command: '{{NODE}}'
+        args:
+          - '{{PKG}}/mcp/mcp-video.js'

@@ -1,0 +1,263 @@
+/**
+ * dsh.js — 直连 DeepSeek Harness
+ *
+ * 不经过任何第三方桥接：本地签 cookie → 建会话 → 投递 → 订阅事件流收回复。
+ * 协议细节来自实测（见 dsh-probe.mjs）。
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+
+// 不引 js-yaml：.credentials.yaml 只有两层结构，按缩进解析够用
+function parseCredentialsYaml(text) {
+  const result = { records: {} };
+  let path = [];           // 当前路径栈
+  let currentRecord = null;
+  for (const raw of String(text).split('\n')) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    const indent = raw.match(/^\s*/)[0].length;
+    const line = raw.trim();
+    const kv = line.match(/^([^:]+):\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].trim();
+    const val = kv[2].trim().replace(/^['"]|['"]$/g, '');
+
+    if (key === 'version' && indent === 0) { result.version = val; continue; }
+    if (key === 'records' && indent === 0) continue;
+
+    if (indent === 2) {                     // 记录名
+      currentRecord = result.records[key] = {};
+      continue;
+    }
+    if (!currentRecord) continue;
+    if (indent === 4) {                     // kind / payload
+      if (val) currentRecord[key] = val;
+      else currentRecord[key] = {};
+      path = [key];
+      continue;
+    }
+    if (indent === 6 && path[0]) {          // payload 里的字段
+      currentRecord[path[0]][key] = val;
+    }
+  }
+  return result;
+}
+
+const b64url = (buf) => Buffer.from(buf).toString('base64')
+  .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+
+function mintCookie(baseUrl) {
+  const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+  const doc = parseCredentialsYaml(fs.readFileSync(path.join(home, '.credentials.yaml'), 'utf8'));
+  const rec = doc?.records?.['client-connection/browser-session'];
+  if (rec?.kind !== 'grant' || Number(rec?.payload?.version) !== 1) throw new Error('凭据里没有浏览器会话密钥');
+  const secret = Buffer.from(String(rec.payload.secret).replaceAll('-', '+').replaceAll('_', '/'), 'base64');
+  const authority = new URL(baseUrl).host;
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + 3600 * 1000;
+  const body = b64url(Buffer.from(JSON.stringify({ version: 1, authority, issuedAt, expiresAt }), 'utf8'));
+  const sig = b64url(createHmac('sha256', secret).update(body).digest());
+  const name = 'dsh-auth-' + b64url(createHash('sha256').update(authority).digest());
+  return { cookie: `${name}=v1.${body}.${sig}`, expiresAt };
+}
+
+export class DshClient {
+  constructor({ baseUrl, preset, workspacePath, log = console.log }) {
+    this.baseUrl = String(baseUrl).replace(/\/+$/, '');
+    this.preset = preset;
+    this.workspacePath = workspacePath;
+    this.log = log;
+    this.cookie = '';
+    this.cookieExpiresAt = 0;
+    this.workspaceId = '';
+    this.sessions = new Map();     // key -> sessionId
+    this.collectors = new Map();   // sessionId -> {text, resolve}
+    this.socket = null;
+    this.opened = new Set();
+    this._queue = [];
+    this._flushTimer = null;
+  }
+
+  ensureCookie() {
+    if (this.cookie && Date.now() < this.cookieExpiresAt - 5 * 60 * 1000) return this.cookie;
+    const m = mintCookie(this.baseUrl);
+    this.cookie = m.cookie;
+    this.cookieExpiresAt = m.expiresAt;
+    return this.cookie;
+  }
+
+  async rpc(method, payload, wrapper = 'request') {
+    const cookie = this.ensureCookie();
+    const endpoint = method.replace(/\./g, '/');
+    const rpcId = randomUUID();
+    const res = await fetch(`${this.baseUrl}/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId,
+        method: endpoint,
+        payload: wrapper === null ? { args: {} } : { args: { [wrapper]: payload } },
+      }),
+    });
+    const full = await res.json();
+    if (full?.type !== 'server-response' || !full.result) throw new Error(`RPC ${endpoint} 响应异常`);
+    if (!full.result.ok) throw new Error(`RPC ${endpoint} 失败: ${full.result.error?.code}: ${full.result.error?.message}`);
+    return full.result.value;
+  }
+
+  async ensureWorkspace() {
+    if (this.workspaceId) return this.workspaceId;
+    if (!fs.existsSync(this.workspacePath)) fs.mkdirSync(this.workspacePath, { recursive: true });
+    const ws = await this.rpc('workspace.create', { path: this.workspacePath });
+    this.workspaceId = ws?.workspace?.workspaceId ?? ws?.workspaceId;
+    return this.workspaceId;
+  }
+
+  async ensureSession(key) {
+    if (this.sessions.has(key)) return this.sessions.get(key);
+    const workspaceId = await this.ensureWorkspace();
+    const created = await this.rpc('session.create', { workspaceId, agentPreset: this.preset });
+    const sessionId = created?.sessionId;
+    if (!sessionId) throw new Error('建会话没拿到 sessionId');
+    this.sessions.set(key, sessionId);
+    this.follow(sessionId);
+    this.log(`[dsh] ${key} -> ${sessionId}`);
+    return sessionId;
+  }
+
+  resetSession(key) {
+    this.sessions.delete(key);
+  }
+
+  // ── 事件流 ────────────────────────────────────────────────
+  connect() {
+    if (this.socket && this.socket.readyState <= 1) return;
+    const url = new URL('/api/remote.mux', this.baseUrl);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    const cookie = this.ensureCookie();
+    const ws = new WebSocket(url, { headers: { cookie } });
+    this.socket = ws;
+    this.opened = new Set();
+
+    ws.addEventListener('open', () => {
+      this.log('[dsh] 事件流已连上');
+      for (const sid of this.sessions.values()) this.follow(sid);
+    });
+    ws.addEventListener('message', (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.type !== 'item') return;
+      const e = m.value?.event ?? m.value;
+      const sid = m.value?.sessionId || m.sessionId || this._streamSession?.(m.streamId);
+      if (!e || !sid) return;
+      if (e.type === 'assistant/message') {
+        const c = this.collectors.get(sid);
+        if (c) {
+          for (const b of e.data?.message?.content ?? []) if (b?.type === 'text') c.text += b.text;
+          // DSH 自己报的用量，直接拿来记账
+          if (e.data?.usage) c.usage = e.data.usage;
+        }
+      }
+      if (e.type === 'turn/end') {
+        const c = this.collectors.get(sid);
+        if (c) {
+          if (e.data?.usage && !c.usage) c.usage = e.data.usage;
+          this.collectors.delete(sid);
+          c.resolve({ text: c.text.trim(), usage: c.usage || null, turn: e.data?.turn });
+        }
+      }
+    });
+    ws.addEventListener('close', () => {
+      this.log('[dsh] 事件流断开，5 秒后重连');
+      setTimeout(() => this.connect(), 5000);
+    });
+    ws.addEventListener('error', () => {});
+  }
+
+  _streamSession(streamId) {
+    return this._streamMap?.get(streamId);
+  }
+
+  follow(sessionId) {
+    if (!this.socket || this.socket.readyState !== 1) return;
+    if (!this._streamMap) this._streamMap = new Map();
+    if (this.opened.has(sessionId)) return;
+    const streamId = randomUUID();
+    this._streamMap.set(streamId, sessionId);
+    this.opened.add(sessionId);
+    this.socket.send(JSON.stringify({
+      type: 'open',
+      streamId,
+      endpoint: 'session/follow',
+      payload: { args: { request: { address: { kind: 'session', sessionId }, maxMessages: 20 } } },
+    }));
+  }
+
+  /** 按文件头判断图片真实类型（DSH 会校验，写错就拒） */
+  static sniffMime(buf) {
+    if (!buf || buf.length < 12) return 'image/jpeg';
+    if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+    if (buf[0] === 0x42 && buf[1] === 0x4d) return 'image/bmp';
+    return 'image/jpeg';
+  }
+
+  // ── 一轮对话 ──────────────────────────────────────────────
+  async turn(key, promptText, { timeoutMs = 240000, media = [] } = {}) {
+    this.connect();
+    const sessionId = await this.ensureSession(key);
+    // 等事件流就绪（新会话需要重新 follow）
+    for (let i = 0; i < 20 && !this.opened.has(sessionId); i += 1) {
+      this.follow(sessionId);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const wait = new Promise((resolve, reject) => {
+      this.collectors.set(sessionId, {
+        text: '',
+        usage: null,
+        resolve: (t) => resolve(t),
+      });
+      setTimeout(() => {
+        if (this.collectors.has(sessionId)) {
+          const c = this.collectors.get(sessionId);
+          this.collectors.delete(sessionId);
+          resolve({ text: c.text.trim() || `（超时没回，已收 ${c.text.length} 字）`, usage: c.usage || null });
+        }
+      }, timeoutMs);
+    });
+    // 图片按 DSH 的格式塞进去（格式来自 SurfCore 源码实测）：
+    //   { type:'image', mediaType, data(base64), name }
+    const content = [{ type: 'text', text: promptText }];
+    let okCount = 0;
+    for (const [i, m] of (Array.isArray(media) ? media : []).entries()) {
+      if (!m?.buffer) continue;
+      // 坏字节（空/太小/不是图片）直接跳过，否则 DSH 会整条拒绝
+      if (m.buffer.length < 200) continue;
+      const mime = DshClient.sniffMime(m.buffer);
+      if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(mime)) continue;
+      okCount += 1;
+      content.push({
+        type: 'image',
+        mediaType: mime,
+        data: m.buffer.toString('base64'),
+        name: `qq-image-${i + 1}.${mime.split('/')[1] || 'jpg'}`,
+      });
+    }
+    if (okCount === 0 && (Array.isArray(media) && media.length)) {
+      log?.(`[dsh] ${media.length} 张图都没通过校验，按没有图发`);
+    }
+    await this.rpc('session.prompt', {
+      sessionId,
+      requestId: randomUUID(),
+      mode: 'queue',
+      content,
+    });
+    return wait;
+  }
+}

@@ -1,0 +1,900 @@
+/**
+ * index.js — 鱼油自己的桥接
+ *
+ * 链路：SnowLuma(OneBot) → 这里 → DSH → 这里 → SnowLuma → QQ
+ * 不经过任何第三方桥接。
+ *
+ * 默认 dryRun：只打印"她本来会回什么"，不发到 QQ。
+ * 确认没问题后把 config.json 里的 behavior.dryRun 改成 false。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DshClient } from './dsh.js';
+import { OneBot } from './onebot.js';
+import { PromptBuilder } from './prompt.js';
+import { guardOutgoing, humanize } from './guard.js';
+import { Memory } from './memory.js';
+import { Ledger } from './ledger.js';
+import { Slang } from './slang.js';
+import { judge } from './judge.js';
+import { Reporter } from './reporter.js';
+import { normalize } from './inbox.js';
+import { Mood } from './mood.js';
+import { judgeMoodEvent } from './mood-judge.js';
+import { refreshIdentityFile } from './identity.js';
+
+const ROOT = path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'));
+const IS_MAIN = /index\.js$/.test(process.argv[1] || '');
+const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+const STATE_DIR = path.join(ROOT, 'data');
+const LOG_DIR = path.join(ROOT, 'logs');
+for (const d of [STATE_DIR, LOG_DIR]) if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
+
+function log(...a) {
+  const line = `[${new Date().toISOString().slice(11, 19)}] ${a.join(' ')}`;
+  console.log(line);
+  try { fs.appendFileSync(path.join(LOG_DIR, 'yuyou.log'), line + '\n', 'utf8'); } catch {}
+}
+
+// ── 状态：每个会话最近的消息、最后来信时间 ──────────────
+const statePath = path.join(STATE_DIR, 'state.json');
+let state = { conversations: {} };
+try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch {}
+const sentLog = [];   // 她最近发出去的：{id, text, at, key}
+
+let lastSaveErrorAt = 0;
+const saveState = () => {
+  try {
+    fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
+  } catch (e) {
+    if (Date.now() - lastSaveErrorAt > 60000) {
+      lastSaveErrorAt = Date.now();
+      log('[state] 写盘失败（重启会丢消息）：', e?.message ?? e);
+    }
+  }
+};
+function convOf(key) {
+  state.conversations[key] ??= {
+    messages: [], lastIncomingAt: 0, lastSentAt: 0, turns: 0, sessionAt: 0,
+    seq: 0, readThroughSeq: 0, unread: [],
+  };
+  return state.conversations[key];
+}
+
+/** 记一条进来（带 seq），并进未读队列 */
+function pushIncoming(conv, msg) {
+  conv.unread ??= [];
+  // 同一 messageId 只入一次（补历史重放会重复）
+  if (msg.messageId) {
+    conv.seenIds ??= [];
+    if (conv.seenIds.includes(String(msg.messageId))) return null;
+    conv.seenIds.push(String(msg.messageId));
+    if (conv.seenIds.length > 200) conv.seenIds.splice(0, conv.seenIds.length - 200);
+  }
+  conv.seq = (conv.seq || 0) + 1;
+  const item = { ...msg, seq: conv.seq, at: Date.now() };
+  conv.messages.push(item);
+  conv.unread.push({ seq: item.seq, from: item.from, text: String(item.text).slice(0, 200), at: item.at });
+  if (conv.unread.length > 50) conv.unread.splice(0, conv.unread.length - 50);
+  if (conv.messages.length > 200) conv.messages.splice(0, conv.messages.length - 200);
+  return item;
+}
+
+/** 这一轮该看的未读（最多 30 条），并返回折叠信息 */
+function takeSnapshot(conv) {
+  conv.unread ??= [];
+  const unread = conv.unread.slice(-30);
+  const folded = Math.max(0, (conv.unread.length) - unread.length);
+  return { unread: unread.map((u) => ({ ...u })), folded, readThroughSeq: conv.readThroughSeq || 0 };
+}
+
+// 会话轮换：一段会话聊够轮数就换，换的时候留两句交接
+const ROLL_TURNS = cfg.behavior.rolloverTurns || 20;
+function needRoll(conv) {
+  return (conv.turns || 0) >= ROLL_TURNS;
+}
+function handoffOf(conv) {
+  const recent = conv.messages.slice(-8).filter((m) => m && m.text);
+  const lines = recent.map((m) => `${m.isSelf ? '我' : '对方'}：${String(m.text).slice(0, 40)}`);
+  const open = (() => {
+    for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
+      const m = conv.messages[i];
+      if (m.isSelf && /[？?]/.test(String(m.text))) {
+        const answered = conv.messages.slice(i + 1).some((x) => !x.isSelf);
+        if (!answered) return `我上次问过「${String(m.text).slice(0, 24)}」，还没人答`;
+      }
+    }
+    return '';
+  })();
+  return ['【接着上面聊】', open, '最近几句：', ...lines].filter(Boolean).join('\n');
+}
+
+// ── 组件 ────────────────────────────────────────────────
+// DSH 的网页端口每次启动都变。插件会把当前地址放进 DSH_WEB_URL，
+// 有这个就用它，没有才退回 config.json 里的地址。
+const dshBaseUrl = String(process.env.DSH_WEB_URL || '').trim() || cfg.dsh.baseUrl;
+if (process.env.DSH_WEB_URL) log(`[dsh] 用插件给的地址 ${dshBaseUrl}（config 里是 ${cfg.dsh.baseUrl}）`);
+
+const dsh = new DshClient({
+  baseUrl: dshBaseUrl,
+  preset: cfg.dsh.preset,
+  workspacePath: cfg.dsh.workspacePath,
+  log,
+});
+const prompt = new PromptBuilder({ root: ROOT, config: cfg, log });
+const memory = new Memory({ root: ROOT, config: { ...cfg, log } });
+prompt.memory = memory;
+const ledger = new Ledger({ root: ROOT, model: 'deepseek-flash', log });
+const slang = new Slang({ root: ROOT, log });
+const mood = new Mood({ root: ROOT, config: cfg, log });
+prompt.slang = slang;
+
+// ── 批量收消息：静默窗口内合并，最长不超过 maxBatchMs ────
+const pending = new Map(); // key -> {timer, firstAt, newCount}
+function schedule(key, { direct = false } = {}) {
+  const p = pending.get(key) ?? { timer: null, firstAt: Date.now(), direct: false };
+  if (direct) p.direct = true;
+  p.newCount = (p.newCount || 0) + 1;
+  if (p.timer) clearTimeout(p.timer);
+  const elapsed = Date.now() - p.firstAt;
+  const key_isPrivate = String(key).startsWith('private:');
+  const win = key_isPrivate
+    ? (cfg.behavior.batchWindowPrivateMs ?? 4000)
+    : (p.direct ? (cfg.behavior.batchWindowDirectMs ?? 3000) : (cfg.behavior.batchWindowGroupMs ?? 6000));
+  const wait = Math.min(win, Math.max(800, cfg.behavior.maxBatchMs - elapsed));
+  p.timer = setTimeout(() => {
+    pending.delete(key);
+    void react(key).catch((e) => {
+      log('[error]', key, e?.message ?? e);
+      void reporter?.report('E003', `${key} ${Reporter.describe(e)}`);
+    });
+  }, wait);
+  pending.set(key, p);
+}
+
+function inQuietHours() {
+  const qs = cfg.behavior.quietStart || '01:30';
+  const qe = cfg.behavior.quietEnd || '08:30';
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  const toMin = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
+  const a = toMin(qs), b = toMin(qe);
+  return a <= b ? (mins >= a && mins < b) : (mins >= a || mins < b);
+}
+
+// 唤醒节流：间隔太短、或当天超限，就不醒
+const wakeStats = { day: '', count: 0, lastAt: 0 };
+function wakeAllowed() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (wakeStats.day !== today) { wakeStats.day = today; wakeStats.count = 0; }
+  if (wakeStats.count >= (cfg.behavior.maxWakesPerDay || 400)) return 'daily-cap';
+  if (Date.now() - wakeStats.lastAt < (cfg.behavior.minWakeGapMs || 20000)) return 'too-soon';
+  return '';
+}
+
+const busy = new Set();
+const queued = new Map();
+
+async function react(key, opts = {}) {
+  if (busy.has(key)) {
+    queued.set(key, opts);
+    log(`[busy] ${key} 正在回话，这一条排队`);
+    return;
+  }
+  busy.add(key);
+  try {
+    await reactInner(key, opts);
+  } finally {
+    busy.delete(key);
+    if (queued.has(key)) {
+      const next = queued.get(key);
+      queued.delete(key);
+      setTimeout(() => { void react(key, next).catch((e) => log('[error]', key, e?.message ?? e)); }, 300);
+    }
+  }
+}
+
+async function reactInner(key, opts = {}) {
+  const blocked = wakeAllowed();
+  if (blocked && !opts.force) {
+    log(`[throttle] ${key} 跳过（${blocked}）`);
+    convOf(key).pendingMedia = [];   // 别把这次的图留给下一句
+    return;
+  }
+  if (opts.proactive && inQuietHours() && !opts.force) {
+    log(`[quiet] 深夜静默，不主动`);
+    return;
+  }
+  wakeStats.lastAt = Date.now();
+  wakeStats.count += 1;
+  const conv = convOf(key);
+  const last = conv.messages.filter((m) => !m.isSelf).slice(-6);
+  if (!last.length) { conv.pendingMedia = []; return; }
+  // 主动开口：只在提示词里加一句提示，不能往对话里塞假消息
+  // （之前塞了「（这会儿没人说话）」，被她当成"你"说的话，严重污染上下文）
+
+
+  const snap = takeSnapshot(conv);
+  const promptText = prompt.build({
+    key,
+    messages: conv.messages.slice(-12),
+    lastIncomingAt: conv.lastIncomingAt,
+    snapshot: snap,
+    recentSelfTexts: conv.messages.filter((m) => m.isSelf).map((m) => m.text).slice(-8),
+    sessionSeed: conv.sessionAt || 1,
+  });
+
+  let finalPrompt = promptText;
+  if (needRoll(conv)) {
+    const block = handoffOf(conv);
+    log(`[rollover] ${key} 聊了 ${conv.turns} 轮，换新会话`);
+    dsh.resetSession(key);
+    conv.turns = 0;
+    conv.sessionAt = Date.now();
+    finalPrompt = `${block}\n\n${promptText}`;
+  }
+
+  log(`[wake] ${key}，带 ${conv.messages.slice(-12).length} 条上下文，提示词 ${finalPrompt.length} 字`);
+  const t0 = Date.now();
+  let reply;
+  try {
+    const rawMedia = conv.pendingMedia || [];
+    conv.pendingMedia = [];
+    // 同一张图只传一次
+    const seenHash = new Set();
+    const media = [];
+    for (const m of rawMedia) {
+      if (!m?.buffer) continue;
+      const h = `${m.buffer.length}:${m.buffer.slice(0, 32).toString('hex')}`;
+      if (seenHash.has(h)) continue;
+      seenHash.add(h);
+      media.push(m);
+    }
+    const turnResult = await dsh.turn(key, finalPrompt, { media });
+    reply = typeof turnResult === 'string' ? turnResult : turnResult.text;
+    const usage = typeof turnResult === 'string' ? null : turnResult.usage;
+    if (usage) {
+      const row = ledger.record({ key, turn: Date.now(), usage });
+      if (row) log(`[ledger] 这一轮 ${row.b.cacheHit + row.b.cacheMiss + row.b.output} token，¥${row.cny}`);
+    }
+  } catch (e) {
+    log('[dsh 失败]', e?.message ?? e);
+    conv.pendingMedia = [];          // 失败就丢掉，别留到下一轮重复传
+    void reporter?.report('E001', Reporter.describe(e));
+    return;
+  }
+  const seconds = Math.round((Date.now() - t0) / 1000);
+  log(`[dsh] 用时 ${seconds}s，回 ${reply.length} 字`);
+  trackCost({ key, promptChars: finalPrompt.length, replyChars: reply.length, seconds });
+
+  // 出口闸：按句子过滤，只丢越界的那一句，别因为半句坏话整条不发
+  const selfTexts = conv.messages.filter((m) => m.isSelf).map((m) => m.text).slice(-8);
+  const personaText = prompt.personaText();
+  const sentences = String(reply).split(/(?<=[。！？!?…])/).map((x) => x.trim()).filter(Boolean);
+  const kept = [];
+  for (const sent of (sentences.length ? sentences : [reply])) {
+    const v = guardOutgoing(sent, { recentSelfTexts: selfTexts, personaText });
+    if (v.ok) { kept.push(sent); continue; }
+    log(`[guard:${v.code}] 丢一句：${sent.slice(0, 30)}（${v.hint.slice(0, 20)}）`);
+  }
+  const cleaned = kept.join('');
+  if (!cleaned.trim()) {
+    // 全被拦了：让她改一版重说，而不是一直沉默
+    log('[guard] 整条都越界，让她重说');
+    try {
+      const retry = await dsh.turn(key, `你刚才那句越界了（${sentences.length} 句都被拦）。换一句说，别解释。`, { media: [] });
+      const t2 = typeof retry === 'string' ? retry : retry.text;
+      if (t2 && t2.trim()) {
+        const v2 = guardOutgoing(t2, { recentSelfTexts: selfTexts, personaText });
+        if (v2.ok) {
+          reply = t2;
+          log(`[guard] 改好了：${t2.slice(0, 30)}`);
+        } else {
+          log('[guard] 改完还是不行，这条不发');
+          return;
+        }
+      } else return;
+    } catch (e) {
+      log('[guard] 重说失败：', e?.message ?? e);
+      return;
+    }
+  } else if (sentences.length > kept.length) {
+    // 有句子被拦：先让她自己整段重说（而不是我们替她剪掉）
+    const dropped = (sentences.length ? sentences : [reply]).filter((x) => !kept.includes(x));
+    log(`[guard] ${dropped.length} 句越界，让她自己重说：${dropped.join('／').slice(0, 50)}`);
+    try {
+      const fixPrompt = [
+        '你刚要说的整段是：',
+        String(reply).slice(0, 300),
+        '',
+        `其中这几句不能发：${dropped.map((x) => `「${x.slice(0, 40)}」`).join('、')}`,
+        '原因是它们越界（替他编现场/认低/答应做不到的事之类）。',
+        '把整段重新说一遍——该说的照说，只是别越界。不要解释你在改什么。',
+      ].join('\n');
+      const retry = await dsh.turn(key, fixPrompt, { media: [] });
+      const t2 = (typeof retry === 'string' ? retry : retry.text || '').trim();
+      if (t2) {
+        const okText = t2
+          .split(/(?<=[。！？!?…])/)
+          .map((x) => x.trim())
+          .filter(Boolean)
+          .filter((x) => guardOutgoing(x, { recentSelfTexts: selfTexts, personaText }).ok)
+          .join('');
+        if (okText.trim()) {
+          reply = okText;
+          log(`[guard] 她重说了一版：${okText.slice(0, 40)}`);
+        } else {
+          reply = cleaned;
+          log(`[guard] 重说还是越界，只发干净部分：${cleaned.slice(0, 40)}`);
+        }
+      } else {
+        reply = cleaned;
+      }
+    } catch (e) {
+      log('[guard] 重说失败，只发干净部分：', e?.message ?? e);
+      reply = cleaned;
+    }
+  }
+
+  const noisy = cfg.guard.humanNoise ? humanize(reply, { typoRate: cfg.guard.typoRate, cutRate: cfg.guard.cutRate }) : reply;
+  const finalText = noisy.trim();
+  if (!finalText) return;
+
+  // 分条：她自己用换行分段，就按段发（跟真人连发几条一样）
+  const segments = finalText
+    .split(/\n+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .slice(0, 6);
+
+  let sentCount = 0;
+  const DRY = cfg.behavior.dryRun !== false && process.env.YUYOU_SEND !== '1';
+  if (DRY) {
+    log(`[dry-run] 本想发 ${segments.length} 条：${segments.join(' / ').slice(0, 120)}`);
+  } else {
+    for (const [i, seg] of segments.entries()) {
+      try {
+        if (/^\[语音\]/.test(seg)) {
+          const said = seg.replace(/^\[语音\]\s*/, '');
+          const wav = await speak(said);
+          if (wav) await onebot.sendVoice(key, wav);
+          else await onebot.send(key, said);
+          log(`[send:voice] ${key}: ${said.slice(0, 30)}`);
+        } else if (/^\[图\].*http/i.test(seg)) {
+          const url = seg.replace(/^\[图\]\s*/, '');
+          await onebot.sendImage(key, url);
+          log(`[send:image] ${key}: ${url.slice(0, 50)}`);
+        } else {
+          // 偶尔引用一下她说的是哪句（真人也会这么做）
+          const quote = i === 0 && conv.lastMessageId && Math.random() < (cfg.behavior.quoteRate ?? 0.15)
+            ? conv.lastMessageId : null;
+          const sentRes = await onebot.send(key, seg, quote);
+          const mid = sentRes?.data?.message_id;
+          if (mid) {
+            sentLog.push({ id: String(mid), text: seg, at: Date.now(), key });
+            if (sentLog.length > 30) sentLog.shift();
+          }
+          log(`[send] ${key} (${i + 1}/${segments.length})${quote ? '（引用）' : ''}: ${seg.slice(0, 40)}`);
+          sentCount += 1;
+          // 先发后判：0.5~3 秒内越界就撤回（比"判完再发"快 1~3 秒）
+          if (cfg.guard.semantic !== false && mid) {
+            void judge(seg).then(async (j) => {
+              if (!j.ok) {
+                const ok = await onebot.recall(mid);
+                log(`[judge:${j.code}] ${j.reason}｜${ok ? '已撤回' : '撤回失败'}：${seg.slice(0, 30)}`);
+                if (ok) {
+                  // 撤回成功 = 这句没留在对话里，历史里也标掉
+                  const c2 = convOf(key);
+                  const hit = [...c2.messages].reverse().find((x) => x.isSelf && String(x.text).includes(seg.slice(0, 20)));
+                  if (hit) hit.recalled = true;
+                  saveState();
+                }
+              }
+            }).catch(() => {});
+          }
+        }
+      } catch (e) {
+        log('[send 失败]', e?.message ?? e);
+        void reporter?.report('E002', Reporter.describe(e));
+      }
+      if (i < segments.length - 1) await new Promise((r) => setTimeout(r, 700 + Math.random() * 900));
+    }
+  }
+
+  if (!DRY && sentCount === 0) {
+    log('[send] 一条都没发出去，不记为说过');
+    return;
+  }
+  conv.messages.push({ isSelf: true, text: finalText, at: Date.now() });
+  conv.turns = (conv.turns || 0) + 1;
+  // 已读水位：这一轮看到的未读都算读过了
+  if (snap.unread.length) {
+    conv.readThroughSeq = snap.unread[snap.unread.length - 1].seq;
+    conv.unread = conv.unread.filter((u) => u.seq > conv.readThroughSeq);
+  }
+  // 记忆落盘（SurfCore 由它的记忆模块做，我们自己做）
+  if (cfg.behavior.memoryWrite !== false) {
+    try {
+      const peerMsg = conv.messages.filter((m) => !m.isSelf).slice(-1)[0];
+      if (peerMsg?.text) memory.append({ key, who: peerMsg.from || '对方', text: peerMsg.text, isSelf: false });
+      memory.append({ key, who: '我', text: finalText, isSelf: true });
+    } catch (e) {
+      log('[memory] 写入失败：', e?.message ?? e);
+    }
+  }
+  conv.lastSentAt = Date.now();
+  if (conv.messages.length > 200) conv.messages.splice(0, conv.messages.length - 200);
+  saveState();
+}
+
+
+/**
+ * 她自己发了句没头没尾的话 → 让她补一句上下文
+ *
+ * 判断"没头没尾"：
+ *   - 太短（<= 10 字），且
+ *   - 最近十分钟没有对话（没有可承接的上文）
+ * 补的时候给她看自己刚发的那句，让她自己接。
+ */
+async function selfSupplement(key, text) {
+  const conv = convOf(key);
+  const t = String(text || '').trim();
+  if (t.length > 12) return;
+  // 只看"对方多久没说话"——她自己刚发过不算有上文
+  const lastIn = conv.lastIncomingAt || 0;
+  const gapMin = (Date.now() - lastIn) / 60000;
+  if (gapMin < 20) {
+    log(`[self-send] "${t}" 有上文（${Math.round(gapMin)} 分钟前聊过），不用补`);
+    return;
+  }
+  if (conv.supplementedAt && Date.now() - conv.supplementedAt < 30 * 60 * 1000) return;
+
+  conv.supplementedAt = Date.now();
+  log(`[self-send] "${t}" 有点悬空，让她补一句`);
+
+  const hint = [
+    `你刚自己发了一句：「${t}」`,
+    '对方看到这句可能不知道你在说什么。',
+    '接着补一句，把话接上。一句，短，别解释你在补充。',
+  ].join('\n');
+
+  try {
+    const promptText = prompt.build({
+      key,
+      messages: [...(conv.messages || []).slice(-6), { isSelf: false, text: hint, at: Date.now() }],
+      lastIncomingAt: Date.now(),
+      sessionSeed: conv.sessionAt || 1,
+    });
+    const r = await dsh.turn(key, promptText);
+    const extra = String(typeof r === 'string' ? r : r.text).trim();
+    if (!extra) return;
+    const segs = String(extra).split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 1);
+    for (const seg of segs) {
+      await onebot.send(key, seg);
+      sentLog.push({ text: seg, at: Date.now(), key });
+      log(`[self-supplement] ${key}: ${seg.slice(0, 40)}`);
+    }
+  } catch (e) {
+    log('[self-supplement 失败]', e?.message ?? e);
+  }
+}
+
+/** 语音：调本地 TTS（海星），返回 wav 路径 */
+async function speak(text) {
+  try {
+    const res = await fetch('http://127.0.0.1:8765/v1/speak/file', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: String(text).slice(0, 120) }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) return '';
+    const buf = Buffer.from(await res.arrayBuffer());
+    const dir = path.join(ROOT, 'data', 'voice');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, `v-${Date.now()}.wav`);
+    fs.writeFileSync(f, buf);
+    return f;
+  } catch (e) {
+    log('[tts 失败]', e?.message ?? e);
+    return '';
+  }
+}
+
+// ── 她自己的 QQ 通道 API（本地 3919，只给本机的她调）──────
+import http from 'node:http';
+
+function startSelfApi() {
+  let isDuplicate = false;
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const json = (o, code = 200) => {
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(o));
+    };
+    const readBody = () => new Promise((resolve) => {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } });
+    });
+
+    (async () => {
+      // 看自己刚说了什么
+      if (u.pathname === '/sent') {
+        return json({ ok: true, sent: sentLog.slice(-10).map((x) => ({ id: x.id, text: x.text.slice(0, 80), at: new Date(x.at).toISOString().slice(11, 19) })) });
+      }
+      // 撤回
+      if (u.pathname === '/recall' && req.method === 'POST') {
+        const { id } = await readBody();
+        const hit = sentLog.find((x) => String(x.id) === String(id));
+        if (!hit) return json({ ok: false, error: '没有这句（只能撤最近发过的）' }, 404);
+        const ok = await onebot.recall(hit.id);
+        log(`[self-recall] 她撤回了：${hit.text.slice(0, 30)} ${ok ? '成功' : '失败'}`);
+        return json({ ok, recalled: hit.text.slice(0, 60) });
+      }
+      // 发消息（她自己想发的时候，随时都行）
+      if (u.pathname === '/send' && req.method === 'POST') {
+        const { key, text, quote } = await readBody();
+        if (!key || !text) return json({ ok: false, error: 'key 和 text 都要' }, 400);
+        const r = await onebot.send(key, String(text), quote || null);
+        const mid = r?.data?.message_id;
+        if (mid) sentLog.push({ id: String(mid), text: String(text), at: Date.now(), key });
+        log(`[tool-send] ${key}: ${String(text).slice(0, 40)}`);
+        // 发出去的话要能听懂：太短或者没有来由，让她自己补一句上下文
+        void selfSupplement(key, String(text)).catch(() => {});
+        return json({ ok: true, messageId: mid });
+      }
+      // 看历史
+      if (u.pathname === '/history') {
+        const key = u.searchParams.get('key') || '';
+        const count = Math.min(50, Number(u.searchParams.get('count')) || 15);
+        const rows = await onebot.fetchHistory(key, count);
+        return json({ ok: true, messages: rows.map((r) => ({ from: r.isSelf ? '我' : r.from, text: r.text.slice(0, 120), time: r.time })) });
+      }
+      // 会话状态
+      if (u.pathname === '/state') {
+        const key = u.searchParams.get('key') || '';
+        const c = convOf(key);
+        return json({ ok: true, messageCount: c.messages.length, unread: (c.unread || []).length, lastIncomingAt: c.lastIncomingAt, turns: c.turns || 0 });
+      }
+      // 发图
+      if (u.pathname === '/image' && req.method === 'POST') {
+        const { key, url } = await readBody();
+        if (!key || !url) return json({ ok: false, error: 'key 和 url 都要' }, 400);
+        await onebot.sendImage(key, String(url));
+        return json({ ok: true });
+      }
+      // 发表情
+      if (u.pathname === '/sticker' && req.method === 'POST') {
+        const { key, emojiId } = await readBody();
+        if (!key) return json({ ok: false, error: 'key 要' }, 400);
+        if (!emojiId) {
+          const list = await fetch('http://127.0.0.1:3000/fetch_custom_face', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.snowluma.accessToken}` },
+            body: JSON.stringify({ count: 100 }),
+          }).then((r) => r.json()).catch(() => ({}));
+          const faces = (list?.data || []).map((f) => ({ id: f.emoji_id, desc: f.desc || f.emoji_name || '' }));
+          return json({ ok: true, stickers: faces });
+        }
+        const seg = [{ type: 'mface', data: { emoji_id: String(emojiId), key: String(emojiId), summary: '[表情]' } }];
+        await onebot.sendSegments(key, seg);
+        return json({ ok: true });
+      }
+      // 发语音
+      if (u.pathname === '/voice' && req.method === 'POST') {
+        const { key, text } = await readBody();
+        if (!key || !text) return json({ ok: false, error: 'key 和 text 都要' }, 400);
+        const wav = await speak(String(text).slice(0, 120));
+        if (!wav) return json({ ok: false, error: '合成失败' }, 500);
+        await onebot.sendVoice(key, wav);
+        return json({ ok: true });
+      }
+      // 手动催一次（调试/兜底用）
+      if (u.pathname === '/nudge' && req.method === 'POST') {
+        const { key } = await readBody();
+        if (!key) return json({ ok: false, error: 'key 要' }, 400);
+        schedule(key, { direct: true });
+        return json({ ok: true, queued: key });
+      }
+      return json({ ok: false, error: 'not found' }, 404);
+    })().catch((e) => json({ ok: false, error: e?.message ?? String(e) }, 500));
+  });
+  srv.listen(3919, '127.0.0.1', () => log('[self-api] 已开：http://127.0.0.1:3919（她自己的 QQ 通道）'));
+}
+startSelfApi();
+
+let reporter = null;
+
+// ── OneBot ──────────────────────────────────────────────
+const onebot = new OneBot({
+  wsUrl: cfg.snowluma.wsUrl,
+  httpUrl: cfg.snowluma.httpUrl,
+  accessToken: cfg.snowluma.accessToken,
+  log,
+  onMessage: (m) => {
+    // 白名单
+    const allowed = (cfg.allow.private || []).map(String);
+    if (m.isPrivate && !allowed.includes(m.userId)) {
+      log(`[skip] 陌生人 ${m.userId}`);
+      return;
+    }
+    if (!m.isPrivate && !(cfg.allow.groups || []).map(String).includes(m.groupId)) {
+      log(`[skip] 未放行的群 ${m.groupId}`);
+      return;
+    }
+    const myNames = cfg.behavior.callNames || ['鱼油', '鲸鱼娘', '小鲸鱼'];
+    const calledByName = myNames.some((n) => (m.text || '').includes(n));
+    const direct = m.atMe || calledByName;
+    if (!m.isPrivate && !direct && !cfg.behavior.groupAlwaysReply) {
+      log(`[skip] 群里没 @ 我（${m.groupId}）`);
+      return;
+    }
+
+    // 统一处理：取图、转写、展开、识别文件 —— 都在这里做完，再交给她
+    void (async () => {
+      const conv = convOf(m.key);
+      conv.lastMessageId = m.messageId || conv.lastMessageId;
+      const norm = await normalize({ message: m.segments || [], sender: { nickname: m.sender } }, { onebot, log });
+      if (norm.empty) {
+        log(`[inbox] ${m.key} 这条没有任何内容，跳过`);
+        return;
+      }
+      if (norm.media.length) {
+        conv.pendingMedia = norm.media;
+        log(`[inbox] ${m.key} 带 ${norm.media.length} 张图`);
+      }
+      if (norm.notes.length) log(`[inbox] ${m.key} ${norm.notes.join(',')}`);
+      pushIncoming(conv, { from: m.sender, userId: m.userId, text: norm.text, messageId: m.messageId });
+      conv.lastIncomingAt = Date.now();
+      saveState();
+      log(`[recv] ${m.key} ${m.sender}: ${norm.text.slice(0, 60)}`);
+      // 她自己的心情跟着事走（模型判断这句话意味着什么，不靠关键词）
+      void judgeMoodEvent(norm.text).then((ev) => {
+        if (ev && ev !== 'none') {
+          mood.on(ev, { note: norm.text.slice(0, 20) });
+          log(`[mood] ${ev} → ${mood.text() || '回平常'}`);
+        }
+      }).catch(() => {});
+
+      schedule(m.key, { direct });
+    })().catch((e) => {
+      log('[inbox] 处理失败', e?.message ?? e);
+      void reporter?.report('E003', `inbox ${Reporter.describe(e)}`);
+    });
+  },
+});
+
+
+// ── 配置热加载（改 config.json 不用重启）──────────────
+function watchConfig() {
+  const file = path.join(ROOT, 'config.json');
+  let lastMtime = 0;
+  try { lastMtime = fs.statSync(file).mtimeMs; } catch {}
+  setInterval(() => {
+    try {
+      const st = fs.statSync(file);
+      if (st.mtimeMs === lastMtime) return;
+      lastMtime = st.mtimeMs;
+      const next = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // 只热更"行为"这一类；端口/白名单这类结构性改动还是要重启
+      const hot = ['behavior', 'guard', 'memory', 'people', 'identity'];
+      for (const k of hot) if (next[k] !== undefined) cfg[k] = next[k];
+      prompt.cfg = cfg;
+      log(`[config] 热加载完成（${hot.filter((k) => next[k] !== undefined).join('/')}）`);
+    } catch (e) {
+      log('[config] 热加载失败，保持旧配置：', e?.message ?? e);
+    }
+  }, 3000);
+}
+watchConfig();
+
+// ── 她看见的东西也进记忆 ────────────────────────────────
+const seenPath = path.join(STATE_DIR, 'seen.json');
+let seen = {};
+try { seen = JSON.parse(fs.readFileSync(seenPath, 'utf8')); } catch {}
+function noteSeenOnce(kind, key, text, importance) {
+  const sig = `${kind}|${String(text).slice(0, 120)}`;
+  if (seen[sig]) return;
+  seen[sig] = Date.now();
+  try { fs.writeFileSync(seenPath, JSON.stringify(seen, null, 2), 'utf8'); } catch {}
+  memory.appendSeen({ key, text, who: kind, importance });
+  log(`[memory] 记下看到的：${kind} ${String(text).slice(0, 40)}`);
+}
+
+// B站简报：变了就记一条
+function checkBiliBrief() {
+  try {
+    const p = path.join(ROOT, 'data', 'legacy', 'bili-brief.md');
+    const t = fs.readFileSync(p, 'utf8').trim();
+    if (t.length > 40) noteSeenOnce('B站', `private:${cfg.ownerQQ}`, t.slice(0, 260), 80);
+  } catch {}
+}
+setInterval(checkBiliBrief, 10 * 60 * 1000);
+setTimeout(checkBiliBrief, 5000);
+
+// ── 成本统计 ────────────────────────────────────────────
+const costPath = path.join(STATE_DIR, 'cost.json');
+let cost = { day: '', turns: 0, promptChars: 0, replyChars: 0, seconds: 0, byKey: {} };
+try { cost = { ...cost, ...JSON.parse(fs.readFileSync(costPath, 'utf8')) }; } catch {}
+function trackCost({ key, promptChars, replyChars, seconds }) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (cost.day !== today) { cost = { day: today, turns: 0, promptChars: 0, replyChars: 0, seconds: 0, byKey: {} }; }
+  cost.turns += 1;
+  cost.promptChars += promptChars;
+  cost.replyChars += replyChars;
+  cost.seconds += seconds;
+  cost.byKey[key] ??= { turns: 0, chars: 0 };
+  cost.byKey[key].turns += 1;
+  cost.byKey[key].chars += promptChars + replyChars;
+  try { fs.writeFileSync(costPath, JSON.stringify(cost, null, 2), 'utf8'); } catch {}
+}
+
+// ── 主动开口 ────────────────────────────────────────────
+// 主动开口：按人配概率和门槛（妹妹高一些，主人低一些）
+function proactiveProfileOf(key) {
+  const table = cfg.behavior.proactiveByPerson || {};
+  const id = String(key).split(':')[1];
+  const hit = table[id] || {};
+  const base = cfg.behavior.proactiveDefaults || {};
+  return {
+    probability: Number(hit.probability ?? base.probability ?? 0.22),
+    idleMinutes: Number(hit.idleMinutes ?? base.idleMinutes ?? 30),
+  };
+}
+
+function scheduleProactive() {
+  const gap = 20 * 60 * 1000 + Math.random() * 40 * 60 * 1000;
+  setTimeout(async () => {
+    try {
+      const allowed = (cfg.allow.private || []).map(String);
+      // 收集够资格的，按概率加权挑一个（不是谁先撞上就谁）
+      const candidates = [];
+      for (const [key, conv] of Object.entries(state.conversations)) {
+        if (!allowed.includes(String(key).split(':')[1])) continue;
+        const p = proactiveProfileOf(key);
+        const idle = Date.now() - (conv.lastIncomingAt || 0);
+        if (idle < p.idleMinutes * 60 * 1000) continue;
+        if (p.probability <= 0) continue;
+        candidates.push({ key, idle, weight: p.probability });
+      }
+      if (!candidates.length) {
+        scheduleProactive();
+        return;
+      }
+      const total = candidates.reduce((a, c) => a + c.weight, 0);
+      let roll = Math.random() * total;
+      let pick = candidates[candidates.length - 1];
+      for (const c of candidates) {
+        roll -= c.weight;
+        if (roll <= 0) { pick = c; break; }
+      }
+      log(`[proactive] ${pick.key} 闲了 ${Math.round(pick.idle / 60000)} 分钟（权重 ${pick.weight}），试一次`);
+      if (pick.idle > 3 * 3600 * 1000) mood.on('ignored', { note: '几个钟头没人说话' });
+      await react(pick.key, { proactive: true });
+    } catch (e) {
+      log('[proactive 失败]', e?.message ?? e);
+    }
+    scheduleProactive();
+  }, gap);
+}
+
+// 每天凌晨整理一次记忆（跟 SurfCore 一样在 4 点做遗忘整理）
+function scheduleConsolidate() {
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(4, 0, 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  setTimeout(() => {
+    try {
+      const r = memory.consolidate();
+      log(`[memory] 整理完成：留下 ${r.kept} 条，忘掉 ${r.dropped} 条`);
+    } catch (e) {
+      log('[memory] 整理失败', e?.message ?? e);
+    }
+    scheduleConsolidate();
+  }, next - now);
+}
+scheduleConsolidate();
+
+// 黑话：每 6 小时从记忆里挖一次候选，学到新的就写进记忆
+async function learnSlang() {
+  try {
+    const rows = memory.all();
+    const learned = await slang.learn(rows, {
+      min: 3,
+      max: 3,
+      onLearned: ({ term, meaning, count }) => {
+        memory.appendSeen({ key: `private:${cfg.ownerQQ}`, text: `「${term}」= ${meaning}（群里说过 ${count} 次）`, who: '说法', importance: 50 });
+      },
+    });
+    if (learned.length) log(`[slang] 这次学到 ${learned.length} 个词`);
+  } catch (e) {
+    log('[slang] 学习失败', e?.message ?? e);
+  }
+}
+setInterval(() => { void learnSlang(); }, 6 * 3600 * 1000);
+setTimeout(() => { void learnSlang(); }, 30000);
+
+// 身份卡：每天重建一次
+function rebuildIdentity() {
+  try {
+    const brief = prompt.biliBrief();
+    refreshIdentityFile({ root: ROOT, cfg, biliBrief: brief, log });
+  } catch (e) {
+    log('[identity] 重建失败', e?.message ?? e);
+  }
+}
+rebuildIdentity();
+setInterval(rebuildIdentity, 24 * 3600 * 1000);
+
+export { react, convOf, dsh, onebot, prompt };
+
+if (!IS_MAIN) {
+  // 被测试脚本导入：不自动连接、不启动循环
+} else {
+// 启动补历史：把桥接停着期间错过的消息捞回来
+async function catchUpHistory() {
+  const keys = [
+    ...(cfg.allow.private || []).map((id) => `private:${id}`),
+    ...(cfg.allow.groups || []).map((id) => `group:${id}`),
+  ];
+  for (const key of keys) {
+    const conv = convOf(key);
+    const lastAt = conv.lastIncomingAt || 0;
+    const rows = await onebot.fetchHistory(key, 20);
+    const missed = rows.filter((r) => !r.isSelf && r.time > lastAt);
+    if (!missed.length) continue;
+    const media = [];
+    for (const r of missed) {
+      // 跟实时消息走同一套处理
+      const norm = await normalize(
+        { message: r.rawSegments || [], sender: { nickname: r.from }, user_id: r.userId },
+        { onebot, log },
+      ).catch(() => null);
+      const text = norm?.text || r.text;
+      if (norm?.media?.length) media.push(...norm.media);
+      if (text) pushIncoming(conv, { from: r.from, text, messageId: r.messageId });
+    }
+    if (media.length) {
+      const seen = new Set();
+      conv.pendingMedia = media.filter((m) => {
+        const h = `${m.buffer.length}:${m.buffer.slice(0, 24).toString('hex')}`;
+        if (seen.has(h)) return false;
+        seen.add(h);
+        return true;
+      });
+      log(`[catchup] ${key} 取到 ${conv.pendingMedia.length} 张图`);
+    }
+    conv.lastIncomingAt = Date.now();
+    saveState();
+    log(`[catchup] ${key} 补回 ${missed.length} 条（桥接停着期间的）`);
+    if (missed.length) schedule(key, { direct: false });
+    // 还有一种是"她的回复被拦掉/没发出去"，这里也一起补：来信晚于上次发出 = 没答上
+    const unanswered = (conv.lastIncomingAt || 0) > (conv.lastSentAt || 0);
+    if (unanswered && !missed.length) {
+      log(`[catchup] ${key} 上一条还没答上，补一次`);
+      schedule(key, { direct: false });
+    }
+  }
+}
+
+reporter = new Reporter({ onebot, ownerQQ: cfg.ownerQQ, log });
+reporter.install();
+
+log('鱼油桥接启动');
+log(`dryRun=${cfg.behavior.dryRun}，DSH=${dshBaseUrl}，QQ=${cfg.snowluma.wsUrl}`);
+dsh.connect();
+setTimeout(() => { if (cfg.snowluma.enabled !== false) void catchUpHistory(); }, 6000);
+if (cfg.snowluma.enabled === false) {
+  log('[qq] 已禁用 QQ 连接（SurfCore 正在占用 SnowLuma），只连 DSH');
+} else {
+  onebot.connect();
+}
+
+scheduleProactive();
+
+
+process.on('SIGINT', () => { saveState(); log('退出'); process.exit(0); });
+}

@@ -1,0 +1,326 @@
+/**
+ * prompt.js — 组这一轮要说的话
+ *
+ * 三层，和之前定的一致：
+ *   人格卡  —— 她是谁（放 roles/鲸鱼娘.md）
+ *   背景    —— 此刻的事实（谁、几点、多久没说话、余额、搜过什么）
+ *   最近消息 —— 原文，不加工
+ *
+ * 不下指令、不写状态形容词、不替她决定说什么。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DAYPART = (h) =>
+  h < 5 ? '深夜' : h < 8 ? '清早' : h < 11 ? '上午' : h < 13 ? '中午'
+    : h < 17 ? '下午' : h < 19 ? '傍晚' : h < 23 ? '晚上' : '夜里';
+
+export class PromptBuilder {
+  constructor({ root, config, log = console.log }) {
+    this.root = root;
+    this.cfg = config;
+    this.log = log;
+    this.persona = '';
+    this.personaAt = 0;
+    this.memoryBlocks = {};
+    this.memoryAt = 0;
+    this.memory = null;
+  }
+
+  /** B站那边的事（SurfCore 生成的简报，我们只读） */
+  biliBrief() {
+    try {
+      const p = path.join(this.root, 'data', 'legacy', 'bili-brief.md');
+      const t = fs.readFileSync(p, 'utf8').trim();
+      const recent = t.includes('最近在 B 站') ? t.slice(t.indexOf('最近在 B 站')) : t;
+      return recent.slice(0, this.cfg.memory?.biliChars || 900).trim();
+    } catch {
+      return '';
+    }
+  }
+
+  /** 心里搁着的事：想聊的、想问的，各一条（只在对方问得很空时带出来） */
+  pendingThoughts(seed) {
+    try {
+      const p = path.join(this.root, 'data', 'memory.jsonl');
+      if (!fs.existsSync(p)) return null;
+      const rows = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => {
+        try { return JSON.parse(l); } catch { return null; }
+      }).filter(Boolean);
+      const pick = (who) => {
+        const pool = rows.filter((r) => r.who === who && r.text);
+        if (!pool.length) return '';
+        let h = 0;
+        for (const ch of `${seed}|${who}`) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        return String(pool[h % pool.length].text).slice(0, 80);
+      };
+      const chat = pick('想聊');
+      const ask = pick('想问');
+      if (!chat && !ask) return null;
+      return { chat, ask };
+    } catch {
+      return null;
+    }
+  }
+
+  /** 她自己记下的一条（哲学/数学/名著，轮换，只带一条） */
+  trainingNote() {
+    try {
+      if (this.cfg.training?.enabled === false) return '';
+      const p = path.join(this.root, 'data', 'library.json');
+      const lib = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const pool = [];
+      for (const [domain, items] of Object.entries(lib)) {
+        for (const it of items) pool.push({ domain, text: it });
+      }
+      if (!pool.length) return '';
+      // 按天+会话轮换（不是每次随机——同一天里她记得的是同一条）
+      const seed = `${new Date().toDateString()}|${this.sessionSeed || 0}`;
+      let h = 0;
+      for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      const pick = pool[h % pool.length];
+      return pick.text;
+    } catch {
+      return '';
+    }
+  }
+
+  /** 我是谁（跨平台一张卡） */
+  identityText() {
+    try {
+      return fs.readFileSync(path.join(this.root, 'data', 'identity.md'), 'utf8').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  /** 群里常出现的说法（从我们自己的对话里统计出来的） */
+  slangText() {
+    try {
+      const dir = path.join(this.root, 'data');
+      const files = ['memory.jsonl'];
+      const counts = new Map();
+      for (const f of files) {
+        const p = path.join(dir, f);
+        if (!fs.existsSync(p)) continue;
+        for (const line of fs.readFileSync(p, 'utf8').trim().split('\n')) {
+          let d; try { d = JSON.parse(line); } catch { continue; }
+          const t = String(d.text || '').trim();
+          if (t.length < 2 || t.length > 6) continue;
+          if (/^[\p{P}\s]+$/u.test(t)) continue;
+          counts.set(t, (counts.get(t) || 0) + 1);
+        }
+      }
+      const top = [...counts.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 8);
+      return top.map(([t, n]) => `${t}（${n} 次）`).join('、');
+    } catch {
+      return '';
+    }
+  }
+
+  /** 合并版记忆：按清晰度×重要度在预算内取（见 memory.js） */
+  mergedMemoryText(key) {
+    try {
+      return this.memory?.injectText(key, { budgetChars: this.cfg.memory?.injectChars || 2200 }) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** 我们自己记下来的相处痕迹（memory-log.jsonl） */
+  recentMemoryText(key, limit = 6) {
+    try {
+      const p = path.join(this.root, 'data', 'memory-log.jsonl');
+      const lines = fs.readFileSync(p, 'utf8').trim().split('\n').slice(-200);
+      const rows = [];
+      for (const ln of lines.reverse()) {
+        let d;
+        try { d = JSON.parse(ln); } catch { continue; }
+        if (d.key !== key) continue;
+        rows.push(`对方：${d.peer}`);
+        rows.push(`我：${d.said}`);
+        if (rows.length >= limit * 2) break;
+      }
+      return rows.reverse().join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  /** 她的记忆卡：按会话一份（DSH 角色包里生成的那份） */
+  memoryText(key) {
+    try {
+      const p = path.join(this.root, 'data', 'legacy', 'memory-card.json');
+      const st = fs.statSync(p);
+      if (st.mtimeMs !== this.memoryAt) {
+        const d = JSON.parse(fs.readFileSync(p, 'utf8'));
+        this.memoryBlocks = d?.blocks || {};
+        this.memoryAt = st.mtimeMs;
+      }
+      return String(this.memoryBlocks[key] || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  /** 用种子把句子顺序打散（同一种子结果稳定，所以会话内不会每轮都变） */
+  static shuffledBySeed(text, seed) {
+    let h = 2166136261;
+    for (let i = 0; i < String(seed).length; i += 1) {
+      h ^= String(seed).charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const rand = () => {
+      h ^= h << 13; h ^= h >>> 17; h ^= h << 5;
+      return ((h >>> 0) % 1000) / 1000;
+    };
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rand() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    };
+    const sections = text.split(/\n(?=## )/);
+    const out = sections.map((sec) => {
+      const lines = sec.split('\n');
+      const head = lines[0].startsWith('## ') ? lines[0] : '';
+      const body = lines.slice(head ? 1 : 0).join('\n').trim();
+      if (!body) return sec;
+      // 按句打散：段落和句子都行，短卡也能打乱
+      const sentences = body.split(/(?<=[。！？…])/).map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+      if (sentences.length < 3) return sec;
+      return `${head}\n\n${shuffle(sentences).join('')}`;
+    });
+    return out.join('\n');
+  }
+
+  personaText(seed) {
+    try {
+      // 以我们自己的 roles/ 为准（SurfCore 那边已经不再用了）
+      const canonical = path.join(this.root, 'roles', '鲸鱼娘.md');
+      let p = canonical;
+      if (!fs.existsSync(p)) p = path.join(this.root, 'roles', '鲸鱼娘-canonical.md');
+      const st = fs.statSync(p);
+      if (st.mtimeMs !== this.personaAt) {
+        this.persona = fs.readFileSync(p, 'utf8').trim();
+        this.personaAt = st.mtimeMs;
+      }
+      return seed ? PromptBuilder.shuffledBySeed(this.persona, seed) : this.persona;
+    } catch {
+      return '';
+    }
+  }
+
+  /** 这一刻的事实 */
+  background({ key, lastIncomingAt, recentSelf }) {
+    const now = new Date();
+    const lines = [];
+    const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
+    lines.push(`${wk}的${DAYPART(now.getHours())}`);
+
+    const peerId = String(key).split(':')[1];
+    if (peerId === String(this.cfg.ownerQQ)) {
+      lines.push('对面是主人');
+    } else if (this.cfg.people?.[peerId]) {
+      const p = this.cfg.people[peerId];
+      lines.push(`对面是${p.role}${p.note ? '，' + p.note : ''}`);
+    }
+
+    if (lastIncomingAt) {
+      const m = Math.round((Date.now() - lastIncomingAt) / 60000);
+      lines.push(m < 3 ? '上一条消息刚说完' : m < 60 ? `上一条消息是 ${m} 分钟前的` : `上一条消息是 ${Math.round(m / 60)} 小时前的`);
+    }
+
+    const weather = this.cfg.weather?.text;
+    if (weather) lines.push(weather);
+
+    return lines.filter(Boolean);
+  }
+
+  build({ key, messages, lastIncomingAt, snapshot, recentSelfTexts = [], sessionSeed = 0 }) {
+    this.sessionSeed = sessionSeed;
+    const parts = [];
+    const persona = this.personaText(`${key}|${this.sessionSeed || 0}`);
+    if (persona) parts.push(persona);
+
+    const mine = this.mergedMemoryText(key) || this.recentMemoryText(key);
+    if (mine) parts.push(`【你记得的（越淡的越像隔了很久）】\n${mine}`);
+
+    // 记忆里跟最近聊天重复的内容不再喂一遍（否则她会一直绕着同一个话题）
+    const recentAll = (messages || []).slice(-8).map((m) => String(m.text || '')).join(' ');
+    const memText = this.memoryText(key);
+    const dedupedMem = memText
+      ? memText.split('\n').filter((line) => {
+        const head = line.replace(/^[\s\-·]*/, '').slice(0, 6);
+        return head.length < 3 || !recentAll.includes(head);
+      }).join('\n')
+      : '';
+    const memory = dedupedMem;
+    if (memory) parts.push(`【你记得的】\n${memory}`);
+
+    // 对方问得很空（"在干嘛""聊点什么""你最近在想什么"），把她心里搁着的事带出来
+    const lastText = String(messages.filter((m) => !m.isSelf).slice(-1)[0]?.text || '');
+    if (lastText.length <= 12) {
+      const pending = this.pendingThoughts(`${key}|${this.sessionSeed || 0}`);
+      if (pending) {
+        const lines = [];
+        if (pending.chat) lines.push(`想接着说：${pending.chat}`);
+        if (pending.ask) lines.push(`想问的：${pending.ask}`);
+        if (lines.length) parts.push(`【心里搁着的】\n${lines.join('\n')}`);
+      }
+    }
+
+    // 她此刻的心情（自己的状态，不是给她的指令）
+    try {
+      const moodPath = path.join(this.root, 'data', 'mood.json');
+      if (fs.existsSync(moodPath)) {
+        const st = JSON.parse(fs.readFileSync(moodPath, 'utf8'));
+        if (st?.label && st.label !== '平常' && Math.abs(st.intensity || 0) >= 0.05) {
+          const mins = Math.max(1, Math.round((Date.now() - (st.since || Date.now())) / 60000));
+          parts.push(`【这会儿】${st.label}，${mins} 分钟前因为：${st.why || '说不清'}`);
+        }
+      }
+    } catch {}
+
+    const note = this.trainingNote();
+    if (note) parts.push(`【自己记着的一条】${note}`);
+
+    const ident = this.identityText();
+    if (ident) parts.push(`【我是谁】\n${ident}`);
+
+    const bili = this.biliBrief();
+    if (bili) parts.push(`【B站那边】\n${bili}`);
+
+    const learned = this.slang?.text?.(8);
+    const slang = [learned, this.slangText()].filter(Boolean).join('；');
+    if (slang) parts.push(`【我们平时的说法】${slang}`);
+
+    const bg = this.background({ key, lastIncomingAt });
+    if (bg.length) parts.push(`【背景】\n${bg.join('\n')}`);
+
+    if (snapshot && snapshot.unread && snapshot.unread.length) {
+      const lines = snapshot.unread.map((u) => `${u.from}：${String(u.text).slice(0, 120)}`);
+      if (snapshot.folded > 0) lines.unshift(`（更早还有 ${snapshot.folded} 条没展开）`);
+      parts.push(`【这次收到的】\n${lines.join('\n')}`);
+    } else {
+      const recent0 = messages.filter((m) => !m.recalled).slice(-6);
+      if (recent0.length) parts.push(`【刚才】\n${recent0.map((m) => `${m.isSelf ? '你' : '对方'}：${String(m.text).slice(0, 120)}`).join('\n')}`);
+    }
+    const recent = messages.filter((m) => !m.recalled).slice(-12);
+    if (recent.length) {
+      const lines = recent.map((m) => `${m.isSelf ? '你' : '对方'}：${String(m.text).slice(0, 200)}`);
+      parts.push(`【最近】\n${lines.join('\n')}`);
+    }
+
+    parts.push([
+      '你是鲸鱼娘。这一轮你只要说出要回的话，桥接会替你发出去。',
+      '发之前自己看一眼：有没有替他编一个现场、有没有认低、有没有答应做不到的事。不对就改。',
+      '说出去才发现不对，用 my_recent_messages 看一眼、recall_message 撤回——这是你自己的事，不用等别人说。',
+      '想连发几条就换行分开，桥接会一条条发。',
+      '确实想用说的（而不是打字），就在那一条前面写 [语音]。',
+    ].join('\n'));
+    return parts.join('\n\n');
+  }
+}

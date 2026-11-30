@@ -1,0 +1,60 @@
+{
+  "ownerQQ": 100000001,
+  "allow": {
+    "private": [
+      100000001
+    ],
+    "groups": []
+  },
+  "snowluma": {
+    "enabled": true,
+    "wsUrl": "ws://127.0.0.1:3001",
+    "httpUrl": "http://127.0.0.1:3000",
+    "accessToken": "<填 SnowLuma 的 access token>"
+  },
+  "dsh": {
+    "baseUrl": "http://127.0.0.1:<DSH 端口>（可以不填，插件会传）",
+    "preset": "qq-chat-v2",
+    "workspacePath": "<包目录>/data/workspace"
+  },
+  "behavior": {
+    "dryRun": false,
+    "batchWindowMs": 4000,
+    "quietWindowMs": 6000,
+    "maxBatchMs": 25000,
+    "rolloverTokens": 450000,
+    "autoReplyCheckMs": 1800000,
+    "rolloverTurns": 20,
+    "proactiveProbability": 0.22,
+    "quietStart": "01:30",
+    "quietEnd": "08:30",
+    "minWakeGapMs": 20000,
+    "maxWakesPerDay": 400,
+    "memoryWrite": true,
+    "quoteRate": 0.2,
+    "proactiveDefaults": {
+      "probability": 0.15,
+      "idleMinutes": 45
+    },
+    "proactiveByPerson": {
+      "100000002": {
+        "probability": 0.55,
+        "idleMinutes": 25
+      },
+      "100000001": {
+        "probability": 0.07,
+        "idleMinutes": 90
+      }
+    }
+  },
+  "guard": {
+    "enabled": true,
+    "humanNoise": true,
+    "typoRate": 0.06,
+    "cutRate": 0.03
+  },
+  "memory": {},
+  "training": {
+    "enabled": true
+  }
+}
