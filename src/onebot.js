@@ -84,11 +84,20 @@ export class OneBot {
       });
     });
     ws.addEventListener('close', () => {
+      if (this.stopping) { this.log('[qq] 已主动断开'); return; }
       this.log('[qq] 连接断开，5 秒后重连');
       statusMod.mark('degraded', 'qq', '连接断开，重连中');
       setTimeout(() => this.connect(), 5000);
     });
     ws.addEventListener('error', () => {});
+  }
+
+  /** 主动断开：发正常 close 帧，别让对端看到 RST */
+  close(reason = 'restart') {
+    this.stopping = true;
+    try {
+      if (this.socket) this.socket.close(1000, String(reason).slice(0, 60));
+    } catch {}
   }
 
   #textOf(message) {

@@ -664,6 +664,16 @@ function startSelfApi() {
         artifactsMod.record('voice', 'sent', key, String(text).slice(0, 40));
         return json({ ok: true });
       }
+      // 优雅停机：重启时用这个，别用 kill
+      if (u.pathname === '/shutdown' && req.method === 'POST') {
+        json({ ok: true, message: '正在退出' });
+        log('[shutdown] 收到退出请求，先断开 QQ 再退');
+        setTimeout(() => {
+          try { onebot.close('restart'); } catch {}
+          setTimeout(() => process.exit(0), 400);
+        }, 100);
+        return;
+      }
       // 手动催一次（调试/兜底用）
       if (u.pathname === '/nudge' && req.method === 'POST') {
         const { key } = await readBody();
