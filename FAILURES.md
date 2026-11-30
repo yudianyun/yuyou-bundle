@@ -139,6 +139,27 @@
 另外，`scripts/preflight.mjs` 会把"降级运行"翻出来（读 `status.jsonl`）——
 以前这类问题只能靠事后翻日志发现。
 
+## 证据快照
+
+记录里写"当时看到 X"，但日志会滚动、会被清、终端还会把中文搞成乱码。
+所以关键片段冻结在 [`evidence/`](evidence/) 下，每份带冻结时间、来源路径和 sha256：
+
+| 事故 | 快照 | 冻结的是什么 |
+|---|---|---|
+| F10 | [f10-image-rejected](evidence/f10-image-rejected.md) | DSH 拒图的原始报错（`attachment-invalid`） |
+| F14 | [f14-surfcore-killed](evidence/f14-surfcore-killed.md) | 看护杀 SurfCore 残留，含父进程是 DSH 的那行 |
+| F19 | [f19-watchdog-silent](evidence/f19-watchdog-silent.md) | 看护 08:56 之后不再动手的时间线 |
+| F31 | [f31-bridge-restarts](evidence/f31-bridge-restarts.md) | 看护反复拉起桥接的形态 |
+
+新增一份：
+
+```bash
+node scripts/snapshot-evidence.mjs --file <日志路径> --grep <关键词> --name <slug> --note <说明>
+```
+
+**标准**：快照必须是"能指回具体时间与原文"的，不是转述。
+`check-records.mjs` 会检查这里的链接是否都真实存在。
+
 ## 怎么用这份
 
 1. **遇到怪现象先来这里搜关键词**（症状一栏尽量写了会出现的原话）。

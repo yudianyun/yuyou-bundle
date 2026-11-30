@@ -42,17 +42,26 @@ for (const r of rows) {
 }
 
 const reproStart = text.indexOf('## 哪些是');
-const reproEnd = text.indexOf('## 怎么用这份');
-if (reproStart < 0 || reproEnd < 0 || reproEnd < reproStart) {
-  console.error('找不到「哪些是可复跑的」或「怎么用这份」章节，无法统计');
+if (reproStart < 0) {
+  console.error('找不到「哪些是可复跑的」章节，无法统计');
   process.exit(1);
 }
+// 到下一个二级标题为止：后面还有「证据快照」等章节，不能把它们的表算进来
+const nextHeading = text.indexOf('## ', reproStart + 3);
+const reproEnd = nextHeading > 0 ? nextHeading : text.length;
 const reproSection = text.slice(reproStart, reproEnd);
 const reproducible = new Set([...reproSection.matchAll(/\|\s*(F\d+)\s*\|/g)].map((m) => m[1]));
+
+// 证据快照：正文里引用的 evidence/*.md 必须真实存在
+const evidenceLinks = [...text.matchAll(/\]\(evidence\/([^)]+\.md)\)/g)].map((m) => m[1]);
+const missingEvidence = [...new Set(evidenceLinks)].filter((f) => !fs.existsSync(path.join(PKG, 'evidence', f)));
 
 console.log('事故条目：' + rows.length + ' 条');
 console.log('其中可复跑：' + reproducible.size + ' 条（' + [...reproducible].join(' ') + '）');
 console.log('纯叙述：' + (rows.length - reproducible.size) + ' 条\n');
+
+console.log('证据快照：' + new Set(evidenceLinks).size + ' 份' + (missingEvidence.length ? '（缺 ' + missingEvidence.join(', ') + '）' : '（全部存在）'));
+console.log('');
 
 if (problems.length) {
   console.log('问题：');
@@ -60,4 +69,8 @@ if (problems.length) {
   console.log('\n' + problems.length + ' 项不合格');
   process.exit(1);
 }
-console.log('全部条目字段齐全');
+if (missingEvidence.length) {
+  console.log('证据快照缺失：' + missingEvidence.join(', '));
+  process.exit(1);
+}
+console.log('全部条目字段齐全，证据快照齐全');
