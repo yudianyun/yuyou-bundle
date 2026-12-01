@@ -66,7 +66,7 @@ async function fetchFeed(feed) {
  * 抓一轮新闻并写进记忆。
  * @param {{dsh:object, memory:object, root:string, log?:Function, limit?:number}} opts
  */
-export async function refreshNews({ dsh, memory, root, key = '', log = () => {}, limit = 4 }) {
+export async function refreshNews({ dsh, memory, root, key = '', log = () => {}, limit = 6 }) {
   const seenPath = path.join(root, 'data', 'news-seen.json');
   let seen = {};
   try { seen = JSON.parse(fs.readFileSync(seenPath, 'utf8')); } catch {}

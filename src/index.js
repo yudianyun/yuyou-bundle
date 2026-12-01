@@ -790,7 +790,7 @@ function startSelfApi() {
       // 手动催一次（调试/兜底用）
       // 让她自己补新闻（也给我们手动用）
       if (u.pathname === '/news/refresh' && req.method === 'POST') {
-        const r = await refreshNews({ dsh, memory, root: ROOT, key: `private:${cfg.ownerQQ}`, log, limit: 4 });
+        const r = await refreshNews({ dsh, memory, root: ROOT, key: `private:${cfg.ownerQQ}`, log, limit: 6 });
         return json({ ok: true, ...r });
       }
       // 手动触发一次唤醒（测试主动开口用；proactive=true 走真正的主动路径）
@@ -1050,14 +1050,14 @@ setTimeout(() => { void learnSlang(); }, 30000);
 // 新闻：自己抓、自己写进记忆。时效性强，不能等人喂。
 async function pullNews(reason = '定时') {
   try {
-    const r = await refreshNews({ dsh, memory, root: ROOT, key: `private:${cfg.ownerQQ}`, log, limit: 4 });
+    const r = await refreshNews({ dsh, memory, root: ROOT, key: `private:${cfg.ownerQQ}`, log, limit: 6 });
     if (r.imported) log(`[news] ${reason}：写入 ${r.imported} 条（抓到 ${r.fetched}）`);
   } catch (e) {
     log('[news] 失败：', e?.message ?? e);
   }
 }
 setTimeout(() => { void pullNews('启动'); }, 150 * 1000);
-setInterval(() => { void pullNews('定时'); }, 3 * 3600 * 1000);
+setInterval(() => { void pullNews('定时'); }, 2 * 3600 * 1000);
 
 // 每周让她自己去读一批真人对话，重新总结"怎么说话"
 function learnFromRealPeople(reason = '每周') {

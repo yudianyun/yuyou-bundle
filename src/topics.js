@@ -296,7 +296,8 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
   const avail = ['news', 'forum', 'book'].filter((k) => groups[k].length);
   let kind = 'book';
   if (avail.length) {
-    const weights = { news: 0.25, forum: 0.25, book: 0.5 };
+    // 用户要求：新闻占大头，名著收着来
+    const weights = { news: 0.55, forum: 0.3, book: 0.15 };
     const total = avail.reduce((a, k) => a + weights[k], 0);
     let r = Math.random() * total;
     for (const k of avail) {
