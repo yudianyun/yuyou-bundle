@@ -9,6 +9,7 @@
  */
 
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { DshClient } from './dsh.js';
 import { OneBot } from './onebot.js';
@@ -1025,6 +1026,26 @@ async function pullNews(reason = '定时') {
 }
 setTimeout(() => { void pullNews('启动'); }, 150 * 1000);
 setInterval(() => { void pullNews('定时'); }, 3 * 3600 * 1000);
+
+// 每周让她自己去读一批真人对话，重新总结"怎么说话"
+function learnFromRealPeople(reason = '每周') {
+  try {
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'read-forum.mjs')], {
+      cwd: ROOT,
+      env: { ...process.env, DSH_WEB_URL: dshBaseUrl },
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    log(`[forum] ${reason}：让她去读真人对话（pid ${child.pid}）`);
+  } catch (e) {
+    log('[forum] 拉起失败：', e?.message ?? e);
+  }
+}
+setTimeout(() => {
+  if (!fs.existsSync(path.join(ROOT, 'data', 'learned-comfort.md'))) learnFromRealPeople('首次');
+}, 10 * 60 * 1000);
+setInterval(() => learnFromRealPeople('每周'), 7 * 24 * 3600 * 1000);
 
 // 卡死看门狗：一轮超过 5 分钟没结束，强制释放，否则后面所有消息永久排队
 setInterval(() => {
