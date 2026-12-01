@@ -20,14 +20,21 @@ from aiotieba.enums import ThreadSortType
 ROOT = r'E:\devtools\yuyou'
 OUT_DIR = os.path.join(ROOT, 'library', 'raw', 'forum')
 
-# 真实对话密集的吧
+# 优先大吧（关注数实测，2026-12）：
+#   李毅 34.1M · 英雄联盟 17.0M · 魔兽世界 14.7M · 王者荣耀 14.6M
+#   孙笑川 8.0M · 抗压背锅 6.2M · 恋爱 5.8M · 情感 4.3M · 婚姻 4.0M
+#   相亲 3.9M · 高考 3.7M · 考研 1.7M · 家里蹲 986k · 失恋 616k · 抑郁症 500k
+#   职场 440k · 程序员 284k · 北漂 222k
 FORUMS = [
-    '失恋', '情感', '孤独', '抑郁症', '焦虑',
-    '考研', '职场', '原生家庭', '一个人', '生活',
+    '孙笑川', '抗压背锅', '李毅',
+    '恋爱', '情感', '婚姻', '相亲',
+    '失恋', '抑郁症', '考研', '高考',
+    '家里蹲', '职场', '程序员', '北漂',
+    '魔兽世界', '英雄联盟', '王者荣耀',
 ]
 
-MAX_THREADS_PER_FORUM = 8
-MAX_POSTS_PER_THREAD = 30
+MAX_THREADS_PER_FORUM = 8   # 每个吧取这么多主题帖（两种排序合起来）
+MAX_POSTS_PER_THREAD = 20  # 每个主题帖取这么多楼层
 
 
 def clean(frag_list):
