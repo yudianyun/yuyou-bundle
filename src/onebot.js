@@ -109,6 +109,17 @@ export class OneBot {
   }
 
   /** 撤回一条消息（说错了就收回来，跟真人一样） */
+  /** 问 SnowLuma 这条消息还在不在（在就能引用，哪怕隔了很久） */
+  async canQuote(messageId) {
+    if (messageId === undefined || messageId === null || messageId === '') return false;
+    try {
+      const r = await this.#post('/get_msg', { message_id: Number(messageId) });
+      return r?.status === 'ok' && Boolean(r?.data);
+    } catch {
+      return false;
+    }
+  }
+
   async recall(messageId) {
     if (!messageId) return false;
     try {

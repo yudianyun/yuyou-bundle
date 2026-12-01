@@ -447,16 +447,31 @@ async function reactInner(key, opts = {}) {
           log(`[send:image] ${key}: ${url.slice(0, 50)}`);
         } else {
           // 偶尔引用一下她说的是哪句（真人也会这么做）
-          // 只引用刚收到的消息：隔太久的话 SnowLuma 那边已经解析不到
-          // （表现为 "quote target unresolved ... omitting reply id"）
-          const freshForQuote = Date.now() - (conv.lastMessageAt || 0) < 10 * 60 * 1000;
-          const quote = i === 0 && conv.lastMessageId && freshForQuote && Math.random() < (cfg.behavior.quoteRate ?? 0.15)
+          // 旧消息也能引：先问 SnowLuma 在不在（get_msg），能查到就带上
+          let quote = i === 0 && conv.lastMessageId && Math.random() < (cfg.behavior.quoteRate ?? 0.15)
             ? conv.lastMessageId : null;
+          if (quote) {
+            // 引用前先确认这条在 SnowLuma 里查得到。
+            // 刚到的消息偶尔还没索引完（会报 quote target unresolved），
+            // 所以失败再等 1.2 秒重试一次，仍不到就不带引用发。
+            let ok = await onebot.canQuote(quote);
+            if (!ok) {
+              await new Promise((r) => setTimeout(r, 1200));
+              ok = await onebot.canQuote(quote);
+            }
+            if (!ok) {
+              log(`[quote] ${key} 引用目标 ${quote} 查不到，这条不引用`);
+              quote = null;
+            }
+          }
           const sentRes = await onebot.send(key, seg, quote);
           const mid = sentRes?.data?.message_id;
           if (mid) {
             sentLog.push({ id: String(mid), text: seg, at: Date.now(), key });
             if (sentLog.length > 30) sentLog.shift();
+            // 自己说的也留 id：之后要引用"她刚说过的哪句"才找得到
+            conv.messages.push({ isSelf: true, text: seg, at: Date.now(), messageId: mid });
+            if (conv.messages.length > 200) conv.messages.splice(0, conv.messages.length - 200);
           }
           log(`[send] ${key} (${i + 1}/${segments.length})${quote ? '（引用）' : ''}: ${seg.slice(0, 40)}`);
           sentCount += 1;
@@ -693,8 +708,8 @@ function startSelfApi() {
         let q = quote || null;
         if (q) {
           const live = Array.isArray(convOf(key).liveIds) ? convOf(key).liveIds : [];
-          if (!live.includes(String(q))) {
-            log(`[quote] ${key} 引用目标不在最近消息里（${q}），这条不带引用发`);
+          if (!live.includes(String(q)) && !(await onebot.canQuote(q))) {
+            log(`[quote] ${key} 引用目标 ${q} 在 SnowLuma 里查不到，这条不带引用发`);
             q = null;
           }
         }
