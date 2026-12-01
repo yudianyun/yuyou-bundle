@@ -199,6 +199,7 @@ export class OneBot {
         ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
     });
     const d = await res.json().catch(() => ({}));
     if (d?.status !== 'ok' && d?.retcode !== 0) {

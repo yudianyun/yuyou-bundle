@@ -730,6 +730,7 @@ function startSelfApi() {
             method: 'POST',
             headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.snowluma.accessToken}` },
             body: JSON.stringify({ count: 100 }),
+            signal: AbortSignal.timeout(15000),
           }).then((r) => r.json()).catch(() => ({}));
           const faces = (list?.data || []).map((f) => ({ id: f.emoji_id, desc: f.desc || f.emoji_name || '' }));
           return json({ ok: true, stickers: faces });
