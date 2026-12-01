@@ -125,6 +125,31 @@ function saveRaw(batch) {
   return byTopic;
 }
 
+/** 从语料里量出"说话方式"：长度、标点、语气词、书面语 */
+function styleStats(batch) {
+  const texts = batch.flatMap((b) => b.comments.map((c) => c.text));
+  if (!texts.length) return '';
+  const lens = texts.map((t) => t.length).sort((a, b) => a - b);
+  const med = lens[Math.floor(lens.length / 2)];
+  const avg = Math.round(lens.reduce((a, b) => a + b, 0) / lens.length);
+  const long = texts.filter((t) => t.length > 60).length;
+  const withPeriod = texts.filter((t) => /[。！？!?]$/.test(t)).length;
+  const withEmoji = texts.filter((t) => /[\u{1F300}-\u{1FAFF}\[\]]/u.test(t)).length;
+  const MOOD = ['啊', '吧', '呢', '嘛', '呀', '哈', '哦', '噢', '诶', '唉', '哎', '啦'];
+  const mood = texts.filter((t) => MOOD.some((m) => t.includes(m))).length;
+  const FORMAL = ['然而', '因此', '综上', '本质上', '换言之', '由此可见', '值得注意的是'];
+  const formal = texts.filter((t) => FORMAL.some((m) => t.includes(m))).length;
+  const pct = (n) => Math.round((n / texts.length) * 100);
+  return [
+    `条数 ${texts.length}；长度：最短 ${lens[0]} 字，中位 ${med} 字，平均 ${avg} 字`,
+    `超过 60 字的长段：${pct(long)}%`,
+    `结尾带句号/问号/叹号：${pct(withPeriod)}%（不带的占多数）`,
+    `带表情或表情文字：${pct(withEmoji)}%`,
+    `带语气词（啊吧呢嘛哈哦诶唉）：${pct(mood)}%`,
+    `带书面语（然而/因此/综上/本质上）：${pct(formal)}%`,
+  ].join('\n');
+}
+
 function corpusText(batch, kind) {
   const use = kind ? batch.filter((b) => b.kind === kind) : batch;
   return use.map((it, i) => {
@@ -170,7 +195,25 @@ async function main() {
   const r1 = await dsh.turn(`forum:talk:${Math.floor(Date.now() / 1000)}`, talkPrompt, { timeoutMs: 240000 });
   const talk = String(r1.text || r1).trim();
 
-  // 2) 安慰那一类单独总结
+  // 2) 说话方式：挑原句 + 长度节奏（不抽象成原则）
+  const stats = styleStats(batch);
+  const stylePrompt = [
+    '下面是我抄来的真人评论。别总结道理，我要的是"说话方式"。',
+    '',
+    corpusText(batch).slice(0, 5000),
+    '',
+    '从里面挑 10 句最像真人随口说出来的话，**原样抄下来，一个字都别改**。每句后面写一句：这句为什么像真人（是说到了具体的东西，还是短、还是没头没尾、还是语气）。',
+    '',
+    '再另外写 5 条我对"说话方式"的观察，比如句子多长、要不要标点、语气词用多少、什么时候干脆不接整句。',
+    '这些观察要对着上面的句子说，不要空谈。',
+    '',
+    '你说的语料统计（供参考，不要照抄这串数字）：',
+    stats,
+  ].join('\n');
+  const r3 = await dsh.turn(`forum:style:${Math.floor(Date.now() / 1000) + 2}`, stylePrompt, { timeoutMs: 240000 });
+  const style = String(r3.text || r3).trim();
+
+  // 3) 安慰那一类单独总结
   let comfort = '';
   if (batch.some((b) => b.kind === 'comfort')) {
     const cPrompt = [
@@ -204,6 +247,23 @@ async function main() {
     '',
     talk, '',
   ].join('\n'), 'utf8');
+
+  if (style) {
+    fs.writeFileSync(path.join(ROOT, 'data', 'learned-style.md'), [
+      '# 她自己看出来的（说话方式）',
+      '',
+      `> 来源：B站评论区的真人对话，${today}，${total} 条。原句照抄，没改字。`,
+      '',
+      '## 语料统计（脚本量的，不是她写的）',
+      '',
+      stats,
+      '',
+      '## 她挑出来的原句和理由',
+      '',
+      style,
+      '',
+    ].join('\n'), 'utf8');
+  }
 
   if (comfort) {
     fs.writeFileSync(OUT_COMFORT, [

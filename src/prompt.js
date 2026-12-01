@@ -321,6 +321,17 @@ export class PromptBuilder {
       }
     }
 
+    // 说话方式：长度、标点、语气词——比"原则"更影响像不像人
+    let styleOwn = '';
+    try {
+      styleOwn = fs.readFileSync(path.join(this.root, 'data', 'learned-style.md'), 'utf8')
+        .replace(/^#[^\n]*\n/gm, '')
+        .replace(/^>[^\n]*\n?/gm, '')
+        .trim()
+        .slice(0, 1100);
+    } catch {}
+    if (styleOwn) parts.push(`【说话方式】（我自己从真人评论里量的、挑的）\n${styleOwn}`);
+
     // 真人怎么说话：她自己看评论区总结的那份，通用场景都带上（读不到就不带）
     let talkOwn = '';
     try {
