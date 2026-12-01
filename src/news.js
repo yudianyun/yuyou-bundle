@@ -11,8 +11,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+// 偏生活：社会新闻 + 生活/消费向的垂直站，少一点政务和硬件参数
 const FEEDS = [
-  { name: '中新网', url: 'https://www.chinanews.com.cn/rss/scroll-news.xml' },
+  { name: '新浪社会', url: 'http://rss.sina.com.cn/news/society/focus15.xml' },
+  { name: '中新网社会', url: 'https://www.chinanews.com.cn/rss/society.xml' },
+  { name: '少数派', url: 'https://sspai.com/feed' },
   { name: 'IT之家', url: 'https://www.ithome.com/rss/' },
 ];
 
@@ -85,8 +88,25 @@ export async function refreshNews({ dsh, memory, root, key = '', log = () => {},
     return { imported: 0, fetched: all.length };
   }
 
-  fresh.sort((a, b) => b.ts - a.ts);
-  const picked = fresh.slice(0, limit);
+  // 按源轮转取：IT之家发得最勤，按时间排序会把其他源全挤掉
+  const byFeed = {};
+  for (const it of fresh.sort((a, b) => b.ts - a.ts)) (byFeed[it.feed] ||= []).push(it);
+  const feeds = Object.keys(byFeed);
+  const picked = [];
+  let round = 0;
+  while (picked.length < limit && round < 20) {
+    let progressed = false;
+    for (const f of feeds) {
+      if (picked.length >= limit) break;
+      const it = byFeed[f][round];
+      if (!it) continue;
+      picked.push(it);
+      progressed = true;
+    }
+    if (!progressed) break;
+    round += 1;
+  }
+  picked.sort((a, b) => b.ts - a.ts);
   log(`[news] 抓到 ${all.length} 条，新的 ${fresh.length} 条，取 ${picked.length} 条去写`);
 
   const prompt = [
@@ -120,6 +140,24 @@ export async function refreshNews({ dsh, memory, root, key = '', log = () => {},
   }
 
   let imported = 0;
+  // 一周前的新闻别再留着：过期的"热点"拿去聊天只会露怯
+  try {
+    const mf = path.join(root, 'data', 'memory.jsonl');
+    const lines = fs.readFileSync(mf, 'utf8').split(/\r?\n/).filter(Boolean);
+    const nowMs = Date.now();
+    const keep = lines.filter((line) => {
+      try {
+        const d = JSON.parse(line);
+        if (!/新闻[】·]/.test(String(d.text || ''))) return true;
+        return nowMs - Date.parse(d.at || 0) < 7 * 86400000;
+      } catch { return true; }
+    });
+    if (keep.length !== lines.length) {
+      fs.writeFileSync(mf, keep.join('\n') + '\n', 'utf8');
+      log(`[news] 清掉 ${lines.length - keep.length} 条过期新闻`);
+    }
+  } catch {}
+
   const today = new Date().toISOString().slice(0, 10);
   for (const g of got) {
     const it = picked[Number(g.i) - 1];
