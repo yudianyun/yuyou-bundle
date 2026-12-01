@@ -170,9 +170,10 @@ function loadLibrary() {
       if (!line.trim()) continue;
       try {
         const d = JSON.parse(line);
-        video = video || d.video || '';
-        url = url || d.url || '';
-        kind = d.kind || kind;
+        // B站格式有 video/url；贴吧格式有 forum/title/tid
+        video = video || d.video || d.title || '';
+        url = url || d.url || (d.tid ? `https://tieba.baidu.com/p/${d.tid}` : '');
+        kind = d.kind || (d.source === 'tieba' ? 'daily' : kind);
         if (d.text) comments.push({ text: d.text, like: Number(d.like) || 0 });
       } catch {}
     }
@@ -181,12 +182,35 @@ function loadLibrary() {
   return batch;
 }
 
-function corpusText(batch, kind) {
-  const use = kind ? batch.filter((b) => b.kind === kind) : batch;
-  return use.map((it, i) => {
-    const lines = it.comments.slice(0, 8).map((c, j) => `  ${j + 1}. ${c.text}`).join('\n');
-    return `【场景 ${i + 1}·${it.topic}】《${it.video}》\n${lines}`;
-  }).join('\n\n');
+function corpusText(batch, kind, budget = 9000) {
+  const use = (kind ? batch.filter((b) => b.kind === kind) : batch).filter((b) => b.comments.length);
+  if (!use.length) return '';
+  // 跨场景轮转采样：每个场景一轮取一条，直到字数用完
+  // （直接截断会让前面几个吧把预算吃光）
+  const idx = use.map(() => 0);
+  const out = [];
+  const seen = new Set();
+  let used = 0;
+  let round = 0;
+  while (used < budget && round < 40) {
+    let progressed = false;
+    for (let i = 0; i < use.length && used < budget; i += 1) {
+      const scene = use[i];
+      while (idx[i] < scene.comments.length && seen.has(scene.comments[idx[i]].text)) idx[i] += 1;
+      if (idx[i] >= scene.comments.length) continue;
+      const c = scene.comments[idx[i]];
+      idx[i] += 1;
+      seen.add(c.text);
+      const line = `${c.text}`;
+      used += line.length + 1;
+      if (!out[i]) out[i] = { head: `【场景 ${i + 1}·${scene.topic}】《${scene.video || scene.topic}》`, lines: [] };
+      out[i].lines.push(`${out[i].lines.length + 1}. ${line}`);
+      progressed = true;
+    }
+    if (!progressed) break;
+    round += 1;
+  }
+  return out.filter(Boolean).map((b) => `${b.head}\n${b.lines.join('\n')}`).join('\n\n');
 }
 
 async function main() {
@@ -198,6 +222,22 @@ async function main() {
     total = batch.reduce((a, b) => a + b.comments.length, 0);
     console.log(`从语料库读：${batch.length} 个场景，${total} 条`);
   } else {
+    // 先抓贴吧（匿名可读，量比 B 站大一个数量级）
+    try {
+      const py = args.python || 'E:/python/python.exe';
+      const script = path.join(ROOT, 'scripts', 'tieba-collect.py');
+      if (fs.existsSync(script) && fs.existsSync(py.replace(/\//g, '\\'))) {
+        console.log('[tieba] 先跑贴吧采集…');
+        const { spawnSync } = await import('node:child_process');
+        const r = spawnSync(py, [script, String(args.tieba || 10)], { cwd: ROOT, encoding: 'utf8', timeout: 10 * 60 * 1000 });
+        const out = String(r.stdout || '').trim().split(/\r?\n/).pop();
+        console.log('[tieba] ' + (out || (r.stderr || '').slice(-200)));
+      } else {
+        console.log('[tieba] 跳过（没装 python 或脚本）');
+      }
+    } catch (e) {
+      console.log('[tieba] 失败：' + (e.message || e));
+    }
     console.log('去抓真人对话…');
     batch = await collect(limit);
     total = batch.reduce((a, b) => a + b.comments.length, 0);
@@ -219,7 +259,7 @@ async function main() {
   const talkPrompt = [
     '下面是我从评论区抄来的真人对话。他们互不相识，就是随口聊。',
     '',
-    corpusText(batch).slice(0, 9000),
+    corpusText(batch, null, 9000),
     '',
     '读完用我自己的话总结：真人是怎么说话的。12~15 条，要能直接照做，分三组：',
     '  一、开场怎么说',
@@ -238,7 +278,7 @@ async function main() {
   const stylePrompt = [
     '下面是我抄来的真人评论。别总结道理，我要的是"说话方式"。',
     '',
-    corpusText(batch).slice(0, 7000),
+    corpusText(batch, null, 7000),
     '',
     '从里面挑 10 句最像真人随口说出来的话，**原样抄下来，一个字都别改**。每句后面写一句：这句为什么像真人（是说到了具体的东西，还是短、还是没头没尾、还是语气）。',
     '',
@@ -257,7 +297,7 @@ async function main() {
     const cPrompt = [
       '下面是人在难受时，别人在评论区回他的话。',
       '',
-      corpusText(batch, 'comfort').slice(0, 6000),
+      corpusText(batch, 'comfort', 6000),
       '',
       '读完用我自己的话总结：这种时候该怎么开口、怎么接、绝不能说什么。10~14 条。',
       '不抄原句；每条要能指着某个场景；用我自己的口吻。',
