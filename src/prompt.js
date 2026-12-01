@@ -321,6 +321,17 @@ export class PromptBuilder {
       }
     }
 
+    // 真人怎么说话：她自己看评论区总结的那份，通用场景都带上（读不到就不带）
+    let talkOwn = '';
+    try {
+      talkOwn = fs.readFileSync(path.join(this.root, 'data', 'learned-talk.md'), 'utf8')
+        .replace(/^#[^\n]*\n/gm, '')
+        .replace(/^>[^\n]*\n?/gm, '')
+        .trim()
+        .slice(0, 900);
+    } catch {}
+    if (talkOwn) parts.push(`【真人是怎么说话的】（我自己看评论总结的）\n${talkOwn}`);
+
     // 安慰人的方式：优先用她自己从真人对话里总结的那份；
     // 没有那份（或读不到）才用最低限度的兜底。规则不硬塞，让她自己长。
     let comfortOwn = '';
