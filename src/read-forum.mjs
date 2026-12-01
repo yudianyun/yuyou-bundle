@@ -61,19 +61,27 @@ async function searchVideos(kw) {
   const list = (d?.data?.result) || [];
   return list
     .filter((r) => Number(r.review) > 30)
-    .slice(0, 2)
+    .slice(0, 4)
     .map((r) => ({ aid: r.aid, bvid: r.bvid, title: String(r.title || '').replace(/<[^>]+>/g, '') }));
 }
 
 async function fetchComments(v) {
-  const u = `https://api.bilibili.com/x/v2/reply?type=1&oid=${v.aid}&pn=1&ps=20&sort=2`;
-  const d = await jget(u, `https://www.bilibili.com/video/${v.bvid}`);
-  const rows = (d?.data?.replies) || [];
-  return rows
-    .map((r) => ({ text: String(r.content?.message || '').trim(), like: Number(r.like) || 0 }))
+  const out = [];
+  for (let pn = 1; pn <= 2; pn += 1) {
+    const u = `https://api.bilibili.com/x/v2/reply?type=1&oid=${v.aid}&pn=${pn}&ps=20&sort=2`;
+    let d;
+    try { d = await jget(u, `https://www.bilibili.com/video/${v.bvid}`); } catch { break; }
+    const rows = (d?.data?.replies) || [];
+    if (!rows.length) break;
+    out.push(...rows.map((r) => ({ text: String(r.content?.message || '').trim(), like: Number(r.like) || 0 })));
+    await sleep(600);
+  }
+  const seen = new Set();
+  return out
     .filter((r) => r.text.length >= 6 && r.text.length <= 220)
+    .filter((r) => (seen.has(r.text) ? false : (seen.add(r.text), true)))
     .sort((a, b) => b.like - a.like)
-    .slice(0, 12);
+    .slice(0, 24);
 }
 
 async function collect(limit) {
@@ -150,6 +158,29 @@ function styleStats(batch) {
   ].join('\n');
 }
 
+/** 把 library/raw/forum 里的语料全读出来（跨天累计） */
+function loadLibrary() {
+  const files = fs.existsSync(RAW_DIR) ? fs.readdirSync(RAW_DIR).filter((f) => f.endsWith('.jsonl')) : [];
+  const batch = [];
+  for (const f of files) {
+    const topic = f.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.jsonl$/, '');
+    const comments = [];
+    let video = '', url = '', kind = 'daily';
+    for (const line of fs.readFileSync(path.join(RAW_DIR, f), 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const d = JSON.parse(line);
+        video = video || d.video || '';
+        url = url || d.url || '';
+        kind = d.kind || kind;
+        if (d.text) comments.push({ text: d.text, like: Number(d.like) || 0 });
+      } catch {}
+    }
+    if (comments.length) batch.push({ topic, kind, video, url, comments });
+  }
+  return batch;
+}
+
 function corpusText(batch, kind) {
   const use = kind ? batch.filter((b) => b.kind === kind) : batch;
   return use.map((it, i) => {
@@ -160,13 +191,20 @@ function corpusText(batch, kind) {
 
 async function main() {
   const limit = Number(args.limit) || TOPICS.length;
-  console.log('去抓真人对话…');
-  const batch = await collect(limit);
-  const total = batch.reduce((a, b) => a + b.comments.length, 0);
-  console.log(`抓到 ${batch.length} 个场景，${total} 条真人评论`);
-
-  const saved = saveRaw(batch);
-  console.log('已存语料：' + JSON.stringify(saved));
+  let batch;
+  let total;
+  if (args['from-lib']) {
+    batch = loadLibrary();
+    total = batch.reduce((a, b) => a + b.comments.length, 0);
+    console.log(`从语料库读：${batch.length} 个场景，${total} 条`);
+  } else {
+    console.log('去抓真人对话…');
+    batch = await collect(limit);
+    total = batch.reduce((a, b) => a + b.comments.length, 0);
+    console.log(`抓到 ${batch.length} 个场景，${total} 条真人评论`);
+    const saved = saveRaw(batch);
+    console.log('已存语料：' + JSON.stringify(saved));
+  }
 
   if (!batch.length) return;
 
@@ -181,7 +219,7 @@ async function main() {
   const talkPrompt = [
     '下面是我从评论区抄来的真人对话。他们互不相识，就是随口聊。',
     '',
-    corpusText(batch).slice(0, 6000),
+    corpusText(batch).slice(0, 9000),
     '',
     '读完用我自己的话总结：真人是怎么说话的。12~15 条，要能直接照做，分三组：',
     '  一、开场怎么说',
@@ -200,7 +238,7 @@ async function main() {
   const stylePrompt = [
     '下面是我抄来的真人评论。别总结道理，我要的是"说话方式"。',
     '',
-    corpusText(batch).slice(0, 5000),
+    corpusText(batch).slice(0, 7000),
     '',
     '从里面挑 10 句最像真人随口说出来的话，**原样抄下来，一个字都别改**。每句后面写一句：这句为什么像真人（是说到了具体的东西，还是短、还是没头没尾、还是语气）。',
     '',
@@ -219,7 +257,7 @@ async function main() {
     const cPrompt = [
       '下面是人在难受时，别人在评论区回他的话。',
       '',
-      corpusText(batch, 'comfort').slice(0, 4500),
+      corpusText(batch, 'comfort').slice(0, 6000),
       '',
       '读完用我自己的话总结：这种时候该怎么开口、怎么接、绝不能说什么。10~14 条。',
       '不抄原句；每条要能指着某个场景；用我自己的口吻。',
