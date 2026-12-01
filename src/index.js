@@ -224,6 +224,7 @@ function wakeAllowed() {
 }
 
 const busy = new Set();
+const busySince = new Map();   // key -> 开始时间，用来抓"卡死但不报错"的回合
 const queued = new Map();
 
 async function react(key, opts = {}) {
@@ -233,10 +234,12 @@ async function react(key, opts = {}) {
     return;
   }
   busy.add(key);
+  busySince.set(key, Date.now());
   try {
     await reactInner(key, opts);
   } finally {
     busy.delete(key);
+    busySince.delete(key);
     if (queued.has(key)) {
       const next = queued.get(key);
       queued.delete(key);
@@ -1022,6 +1025,19 @@ async function pullNews(reason = '定时') {
 setTimeout(() => { void pullNews('启动'); }, 150 * 1000);
 setInterval(() => { void pullNews('定时'); }, 3 * 3600 * 1000);
 
+// 卡死看门狗：一轮超过 5 分钟没结束，强制释放，否则后面所有消息永久排队
+setInterval(() => {
+  for (const [key, at] of [...busySince.entries()]) {
+    const mins = Math.round((Date.now() - at) / 60000);
+    if (Date.now() - at < 5 * 60 * 1000) continue;
+    log(`[stuck] ${key} 一轮卡了 ${mins} 分钟，强制释放`);
+    busy.delete(key);
+    busySince.delete(key);
+    queued.delete(key);
+    statusMod.mark('failed', 'bridge', `${key} 一轮卡死 ${mins} 分钟，已释放`);
+  }
+}, 60 * 1000);
+
 // 图片也跟着记忆散：超过保留期的删掉，消息上的引用一起清
 function cleanupMedia() {
   const keep = cfg.behavior.mediaKeepMs ?? 3 * 24 * 3600 * 1000;
@@ -1091,6 +1107,7 @@ async function catchUpHistory() {
     ...(cfg.allow.groups || []).map((id) => `group:${id}`),
   ];
   for (const key of keys) {
+   try {
     const conv = convOf(key);
     const lastAt = conv.lastIncomingAt || 0;
     const rows = await onebot.fetchHistory(key, 20);
@@ -1128,6 +1145,11 @@ async function catchUpHistory() {
       log(`[catchup] ${key} 上一条还没答上，补一次`);
       schedule(key, { direct: false });
     }
+   } catch (e) {
+     // 一个会话补历史失败，不能连带其它会话一起停
+     log(`[catchup] ${key} 补历史失败：${e?.message ?? e}`);
+     statusMod.mark('degraded', 'catchup', `${key} 补历史失败`);
+   }
   }
 }
 

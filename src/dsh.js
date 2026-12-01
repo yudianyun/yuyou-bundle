@@ -94,17 +94,31 @@ export class DshClient {
     const cookie = this.ensureCookie();
     const endpoint = method.replace(/\./g, '/');
     const rpcId = randomUUID();
-    const res = await fetch(`${this.baseUrl}/api/${endpoint}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({
-        type: 'client-request',
-        rpcId,
-        method: endpoint,
-        payload: wrapper === null ? { args: {} } : { args: { [wrapper]: payload } },
-      }),
-    });
-    const full = await res.json();
+    // 没有超时的 RPC 会挂死：响应丢了但连接没断，await 永远不返回，
+    // 上层 busy 锁就一直不释放（11-30 晚就是这样整条链路哑掉的）。
+    let res;
+    try {
+      res = await fetch(`${this.baseUrl}/api/${endpoint}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          type: 'client-request',
+          rpcId,
+          method: endpoint,
+          payload: wrapper === null ? { args: {} } : { args: { [wrapper]: payload } },
+        }),
+        signal: AbortSignal.timeout(90_000),
+      });
+    } catch (e) {
+      if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) throw new Error(`RPC ${endpoint} 超时（90s 无响应）`);
+      throw e;
+    }
+    let full;
+    try {
+      full = await res.json();
+    } catch (e) {
+      throw new Error(`RPC ${endpoint} 返回不是 JSON（${res.status}）`);
+    }
     if (full?.type !== 'server-response' || !full.result) throw new Error(`RPC ${endpoint} 响应异常`);
     if (!full.result.ok) throw new Error(`RPC ${endpoint} 失败: ${full.result.error?.code}: ${full.result.error?.message}`);
     return full.result.value;
