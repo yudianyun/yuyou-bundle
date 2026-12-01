@@ -447,7 +447,10 @@ async function reactInner(key, opts = {}) {
           log(`[send:image] ${key}: ${url.slice(0, 50)}`);
         } else {
           // 偶尔引用一下她说的是哪句（真人也会这么做）
-          const quote = i === 0 && conv.lastMessageId && Math.random() < (cfg.behavior.quoteRate ?? 0.15)
+          // 只引用刚收到的消息：隔太久的话 SnowLuma 那边已经解析不到
+          // （表现为 "quote target unresolved ... omitting reply id"）
+          const freshForQuote = Date.now() - (conv.lastMessageAt || 0) < 10 * 60 * 1000;
+          const quote = i === 0 && conv.lastMessageId && freshForQuote && Math.random() < (cfg.behavior.quoteRate ?? 0.15)
             ? conv.lastMessageId : null;
           const sentRes = await onebot.send(key, seg, quote);
           const mid = sentRes?.data?.message_id;
@@ -687,7 +690,15 @@ function startSelfApi() {
       if (u.pathname === '/send' && req.method === 'POST') {
         const { key, text, quote } = await readBody();
         if (!key || !text) return json({ ok: false, error: 'key 和 text 都要' }, 400);
-        const r = await onebot.send(key, String(text), quote || null);
+        let q = quote || null;
+        if (q) {
+          const live = Array.isArray(convOf(key).liveIds) ? convOf(key).liveIds : [];
+          if (!live.includes(String(q))) {
+            log(`[quote] ${key} 引用目标不在最近消息里（${q}），这条不带引用发`);
+            q = null;
+          }
+        }
+        const r = await onebot.send(key, String(text), q);
         const mid = r?.data?.message_id;
         if (mid) {
           sentLog.push({ id: String(mid), text: String(text), at: Date.now(), key });
@@ -821,6 +832,12 @@ const onebot = new OneBot({
     void (async () => {
       const conv = convOf(m.key);
       conv.lastMessageId = m.messageId || conv.lastMessageId;
+      conv.lastMessageAt = Date.now();
+      if (m.messageId) {
+        conv.liveIds = Array.isArray(conv.liveIds) ? conv.liveIds : [];
+        conv.liveIds.push(String(m.messageId));
+        if (conv.liveIds.length > 50) conv.liveIds.shift();
+      }
       const norm = await normalize({ message: m.segments || [], sender: { nickname: m.sender } }, { onebot, log });
       if (norm.empty) {
         log(`[inbox] ${m.key} 这条没有任何内容，跳过`);
