@@ -135,6 +135,12 @@ export class Memory {
       const keep = 1 / (1 + 0.35 * (hits - 1));       // 反复提过 → 不容易忘
       let p = base * rarity * keep;
       // 问题会散：问不出口的东西，放得越久越淡；但概率要低，别把好奇心清成一片空白
+      if (r.who === '学会' || r.who === '知道') {
+        // 学到的东西也会旧：不复习就淡，被新总结覆盖才对
+        const ageDays = Math.max(0, (now - Date.parse(r.at || 0)) / 86400000);
+        p += Math.min(0.4, ageDays * 0.012);
+        p = Math.min(0.55, p);
+      }
       if (r.who === '想问' || r.who === '想聊') {
         const ageDays = Math.max(0, (now - Date.parse(r.at || 0)) / 86400000);
         p += Math.min(0.2, ageDays * 0.015);

@@ -163,7 +163,7 @@ function loadLibrary() {
   const files = fs.existsSync(RAW_DIR) ? fs.readdirSync(RAW_DIR).filter((f) => f.endsWith('.jsonl')) : [];
   const batch = [];
   for (const f of files) {
-    const topic = f.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.jsonl$/, '');
+    const topic = f.replace(/^tieba-\d{4}-\d{2}-\d{2}-/, '').replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.jsonl$/, '');
     const comments = [];
     let video = '', url = '', kind = 'daily';
     for (const line of fs.readFileSync(path.join(RAW_DIR, f), 'utf8').split(/\r?\n/)) {
@@ -270,7 +270,9 @@ async function main() {
   ].join('\n');
 
   console.log('让她读、让她自己总结…');
-  const r1 = await dsh.turn(`forum:talk:${Math.floor(Date.now() / 1000)}`, talkPrompt, { timeoutMs: 240000 });
+  const topicsOnly = Boolean(args['topics-only']);
+  if (topicsOnly) console.log('（只补话题，不重写总结）');
+  const r1 = topicsOnly ? { text: '' } : await dsh.turn(`forum:talk:${Math.floor(Date.now() / 1000)}`, talkPrompt, { timeoutMs: 240000 });
   const talk = String(r1.text || r1).trim();
 
   // 2) 说话方式：挑原句 + 长度节奏（不抽象成原则）
@@ -288,7 +290,7 @@ async function main() {
     '你说的语料统计（供参考，不要照抄这串数字）：',
     stats,
   ].join('\n');
-  const r3 = await dsh.turn(`forum:style:${Math.floor(Date.now() / 1000) + 2}`, stylePrompt, { timeoutMs: 240000 });
+  const r3 = topicsOnly ? { text: '' } : await dsh.turn(`forum:style:${Math.floor(Date.now() / 1000) + 2}`, stylePrompt, { timeoutMs: 240000 });
   const style = String(r3.text || r3).trim();
 
   // 3) 安慰那一类单独总结
@@ -302,22 +304,22 @@ async function main() {
       '读完用我自己的话总结：这种时候该怎么开口、怎么接、绝不能说什么。10~14 条。',
       '不抄原句；每条要能指着某个场景；用我自己的口吻。',
     ].join('\n');
-    const r2 = await dsh.turn(`forum:comfort:${Math.floor(Date.now() / 1000) + 1}`, cPrompt, { timeoutMs: 240000 });
+    const r2 = topicsOnly ? { text: '' } : await dsh.turn(`forum:comfort:${Math.floor(Date.now() / 1000) + 1}`, cPrompt, { timeoutMs: 240000 });
     comfort = String(r2.text || r2).trim();
   }
 
-  if (!talk) {
+  if (!talk && !topicsOnly) {
     console.log('她没写出通用总结，这次不落盘');
     return;
   }
 
-  console.log('\n===== 她总结的（前 500 字）=====\n' + talk.slice(0, 500));
+  if (talk) console.log('\n===== 她总结的（前 500 字）=====\n' + talk.slice(0, 500));
   if (args.dry) {
     console.log('\n（--dry，不写盘）');
     return;
   }
 
-  fs.writeFileSync(OUT_TALK, [
+  if (!topicsOnly) fs.writeFileSync(OUT_TALK, [
     '# 她自己看出来的（真人怎么说话）',
     '',
     `> 来源：B站评论区的真人对话，${today} 抓的，${total} 条。`,
@@ -326,7 +328,7 @@ async function main() {
     talk, '',
   ].join('\n'), 'utf8');
 
-  if (style) {
+  if (style && !topicsOnly) {
     fs.writeFileSync(path.join(ROOT, 'data', 'learned-style.md'), [
       '# 她自己看出来的（说话方式）',
       '',
@@ -343,7 +345,7 @@ async function main() {
     ].join('\n'), 'utf8');
   }
 
-  if (comfort) {
+  if (comfort && !topicsOnly) {
     fs.writeFileSync(OUT_COMFORT, [
       '# 她自己看出来的（对方难受时怎么说）',
       '',
@@ -354,10 +356,72 @@ async function main() {
     ].join('\n'), 'utf8');
   }
 
+  // 4) 从这批场景里长出新话题：语料不只用来说话，也用来找由头
+  let topics = [];
+  try {
+    const tPrompt = [
+      '下面是真人聊天的场景。别总结，从里面挑 10 件事，写成我以后想跟人聊的由头。',
+      '',
+      corpusText(batch, null, 5000),
+      '',
+      '对每一件，写两行：',
+      '  想聊：一句话说清那件事里什么让我想聊（≤40 字，具体到人/动作/结果）',
+      '  想问：可以拿去问别人的一句（≤30 字，具体，别空泛）',
+      '',
+      '每条前面标出来源，比如【贴吧·失恋】或【B站·视频标题】。',
+      '只要 JSON 数组：[{"i":序号,"want":"","ask":""}]',
+    ].join('\n');
+    const rt = await dsh.turn(`forum:topics:${Math.floor(Date.now() / 1000) + 3}`, tPrompt, { timeoutMs: 240000 });
+    const txt = String(rt.text || rt);
+    const a = txt.indexOf('[');
+    const b = txt.lastIndexOf(']');
+    topics = a >= 0 && b > a ? JSON.parse(txt.slice(a, b + 1)) : [];
+  } catch (e) {
+    console.log('[forum] 话题生成失败：' + (e.message || e));
+  }
+
   const memory = new Memory({ root: ROOT, config: { ...cfg, log: () => {} } });
-  memory.append({ key: `private:${cfg.ownerQQ}`, who: '学会', text: `我读了 ${total} 条真人评论，自己总结了真人怎么说话，记在 learned-talk.md。`, isSelf: false, importance: 75 });
-  memory.append({ key: `private:${cfg.ownerQQ}`, who: '知道', text: talk.slice(0, 600), isSelf: false, importance: 80 });
-  console.log('\n已写入 data/learned-talk.md' + (comfort ? ' 和 learned-comfort.md' : '') + '，并记进记忆');
+  // 上一次的总结不该一直留着——她会跟着旧结论走，就变不成了
+  if (!topicsOnly) try {
+    const mf = path.join(ROOT, 'data', 'memory.jsonl');
+    const keep = fs.readFileSync(mf, 'utf8').split(/\r?\n/).filter(Boolean).filter((line) => {
+      try {
+        const d = JSON.parse(line);
+        const t = String(d.text || '');
+        if (d.who === '学会' && t.includes('【总结】')) return false;
+        if (d.who === '知道' && t.includes('【总结】')) return false;
+        return true;
+      } catch { return true; }
+    });
+    fs.writeFileSync(mf, keep.join('\n') + '\n', 'utf8');
+    console.log('[forum] 旧总结已清掉，准备写新的');
+  } catch (e) {
+    console.log('[forum] 清旧总结失败：' + (e.message || e));
+  }
+
+  if (Array.isArray(topics) && topics.length) {
+    const scenes = batch;
+    let added = 0;
+    for (const t of topics) {
+      const sc = scenes[Number(t.i) - 1];
+      if (!sc || !t.want) continue;
+      // 明确标成"别人身上看到的事"，她才知道不能认领成自己的经历
+      const tag = sc.url && sc.url.includes('tieba')
+        ? `【别人的事·贴吧·${sc.topic}】`
+        : `【别人的事·B站·${String(sc.video || sc.topic).slice(0, 16)}】`;
+      memory.append({ key: `private:${cfg.ownerQQ}`, who: '想聊', text: `${tag}${t.want}`, isSelf: false, importance: 60 });
+      added += 1;
+      if (t.ask) {
+        memory.append({ key: `private:${cfg.ownerQQ}`, who: '想问', text: `${tag}想问：${t.ask}`, isSelf: false, importance: 55 });
+        added += 1;
+      }
+    }
+    console.log(`[forum] 新话题 ${added} 条已进记忆`);
+  }
+
+  memory.append({ key: `private:${cfg.ownerQQ}`, who: '学会', text: `【总结】我读了 ${total} 条真人评论，自己总结了真人怎么说话，记在 learned-talk.md。`, isSelf: false, importance: 75 });
+  memory.append({ key: `private:${cfg.ownerQQ}`, who: '知道', text: '【总结】' + talk.slice(0, 600), isSelf: false, importance: 80 });
+  console.log(topicsOnly ? '\n（只补话题，总结未改）' : '\n已写入 data/learned-talk.md' + (comfort ? ' 和 learned-comfort.md' : '') + '，并记进记忆');
 }
 
 main().catch((e) => {

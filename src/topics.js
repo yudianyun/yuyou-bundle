@@ -229,8 +229,8 @@ const recentSources = [];   // 最近挑过的"出处"，避免连着全是同�
 function sourceKeyOf(text) {
   const book = (String(text).match(/《([^》]+)》/) || [])[1];
   if (book) return book;
-  const m = String(text).match(/【\d{4}-\d{2}-\d{2} 新闻·([^】]+)】/);
-  return m ? 'news:' + m[1] : '';
+  // 新闻整体算一个来源：不同门户的新闻连着发一样单调
+  if (/新闻[】·]/.test(String(text))) return 'news';
 }
 
 export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } = {}) {
@@ -260,7 +260,7 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
     if (isNews) {
       // 当天的新闻不该按 6 小时冷却，但也不能独占：2 小时内提过就先让人。
       if (ageDays <= 1) cooling = now - (e.lastSeen || 0) < 2 * 3600 * 1000;
-      if (ageDays <= 1) score += 0.35;
+      if (ageDays <= 1) score += 0.22;
       else if (ageDays <= 3) score += 0.2;
       else if (ageDays <= 7) score -= 0.2;
       else score -= 0.6;
@@ -287,8 +287,26 @@ export function pickFromMemory(rows, { layers = LAYERS_CHAT, now = Date.now() } 
   // 全在冷却里也不能空着：退而取最久没摆出来的那条（否则冷却期她一句都聊不出来）
   let pool = cands.filter((c) => !c.cooling);
   if (!pool.length) pool = [...cands].sort((a, b) => a.lastSeen - b.lastSeen).slice(0, 3);
-  pool.sort((a, b) => b.score - a.score);
-  const top = pool.slice(0, 4);
+
+  // 按类别先分流，再在类别内按分数挑：
+  // 否则新闻/某个大来源的高分会把 top4 占满，怎么抽都是它。
+  const kindOf = (c) => (/新闻[】·]/.test(c.text) ? 'news' : /别人的事/.test(c.text) ? 'forum' : 'book');
+  const groups = { news: [], forum: [], book: [] };
+  for (const c of pool) groups[kindOf(c)].push(c);
+  const avail = ['news', 'forum', 'book'].filter((k) => groups[k].length);
+  let kind = 'book';
+  if (avail.length) {
+    const weights = { news: 0.25, forum: 0.25, book: 0.5 };
+    const total = avail.reduce((a, k) => a + weights[k], 0);
+    let r = Math.random() * total;
+    for (const k of avail) {
+      r -= weights[k];
+      if (r <= 0) { kind = k; break; }
+    }
+  }
+  const chosenGroup = groups[kind].length ? groups[kind] : pool;
+  chosenGroup.sort((a, b) => b.score - a.score);
+  const top = chosenGroup.slice(0, 4);
   const chosen = top[Math.floor(Math.random() * top.length)];
   if (chosen.src) {
     recentSources.push(chosen.src);

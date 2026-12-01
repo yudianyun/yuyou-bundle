@@ -33,8 +33,8 @@ FORUMS = [
     '魔兽世界', '英雄联盟', '王者荣耀',
 ]
 
-MAX_THREADS_PER_FORUM = 8   # 每个吧取这么多主题帖（两种排序合起来）
-MAX_POSTS_PER_THREAD = 20  # 每个主题帖取这么多楼层
+MAX_THREADS_PER_FORUM = 20  # 每个吧取这么多主题帖（两种排序合起来）
+MAX_POSTS_PER_THREAD = 25  # 每个主题帖取这么多楼层
 
 
 def clean(frag_list):
