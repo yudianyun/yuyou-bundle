@@ -364,12 +364,13 @@ async function main() {
       '',
       corpusText(batch, null, 5000),
       '',
-      '对每一件，写两行：',
-      '  想聊：一句话说清那件事里什么让我想聊（≤40 字，具体到人/动作/结果）',
+      '对每一件，写三行：',
+      '  背景：交代清楚这是谁、什么处境、发生了什么、结果怎样（≤60 字，让没看过的人也听得懂）',
+      '  想聊：一句话说清这件事里什么让我想聊（≤40 字，具体到人/动作/结果）',
       '  想问：可以拿去问别人的一句（≤30 字，具体，别空泛）',
       '',
       '每条前面标出来源，比如【贴吧·失恋】或【B站·视频标题】。',
-      '只要 JSON 数组：[{"i":序号,"want":"","ask":""}]',
+      '只要 JSON 数组：[{"i":序号,"bg":"","want":"","ask":""}]',
     ].join('\n');
     const rt = await dsh.turn(`forum:topics:${Math.floor(Date.now() / 1000) + 3}`, tPrompt, { timeoutMs: 240000 });
     const txt = String(rt.text || rt);
@@ -409,7 +410,8 @@ async function main() {
       const tag = sc.url && sc.url.includes('tieba')
         ? `【别人的事·贴吧·${sc.topic}】`
         : `【别人的事·B站·${String(sc.video || sc.topic).slice(0, 16)}】`;
-      memory.append({ key: `private:${cfg.ownerQQ}`, who: '想聊', text: `${tag}${t.want}`, isSelf: false, importance: 60 });
+      const bg = t.bg ? `${t.bg}；` : '';
+      memory.append({ key: `private:${cfg.ownerQQ}`, who: '想聊', text: `${tag}${bg}我想说：${t.want}`, isSelf: false, importance: 60 });
       // 记住这条话题的原文地址：她说起来时可以顺手贴
       if (sc.url) {
         try {
