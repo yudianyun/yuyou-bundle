@@ -252,6 +252,40 @@ const busy = new Set();
 const busySince = new Map();   // key -> 开始时间，用来抓"卡死但不报错"的回合
 const queued = new Map();
 
+// 事后复盘：让她自己回看"这次错在哪"，把结论写成能照做的经验
+const reflectAt = new Map();
+async function reflect(key, { why = '', herText = '', context = '' } = {}) {
+  const last = reflectAt.get(key) || 0;
+  if (Date.now() - last < 30 * 60 * 1000) {
+    log(`[reflect] ${key} 半小时内刚复盘过，跳过`);
+    return null;
+  }
+  reflectAt.set(key, Date.now());
+  try {
+    const r = await dsh.turn(`reflect:${Date.now()}`, [
+      '回看一下你刚才说的话。',
+      herText ? `你说的：「${String(herText).slice(0, 300)}」` : '',
+      context ? `当时的情况：${String(context).slice(0, 200)}` : '',
+      why ? `哪里不对：${why}` : '',
+      '',
+      '只回答一个问题：这次错在哪，下次怎么做才对。',
+      '写成一条能照做的经验，20 字以内，用第一人称。不要安慰自己，也不要写空话。',
+      '只给这一条，不要解释。',
+    ].filter(Boolean).join('\n'), { media: [] });
+    const text = (typeof r === 'string' ? r : r.text || '').trim().split('\n')[0].slice(0, 80);
+    if (!text) return null;
+    memory.append({ key, who: '学会', text: `【复盘】${text}`, isSelf: false, importance: 70 });
+    try {
+      fs.appendFileSync(path.join(ROOT, 'data', 'reflections.jsonl'), JSON.stringify({ at: new Date().toISOString(), key, why, herText: String(herText).slice(0, 200), lesson: text }) + '\n', 'utf8');
+    } catch {}
+    log(`[reflect] ${key} 自己总结：${text}`);
+    return text;
+  } catch (e) {
+    log('[reflect] 失败：', e?.message ?? e);
+    return null;
+  }
+}
+
 async function react(key, opts = {}) {
   if (busy.has(key)) {
     queued.set(key, opts);
@@ -575,6 +609,7 @@ async function reactInner(key, opts = {}) {
                   try {
                     demoteRecalled(key, seg);
                   } catch {}
+                  void reflect(key, { why: `被撤回，原因：${j.reason || j.code || '越界'}`, herText: seg });
                   saveState();
                 }
               }
@@ -653,6 +688,12 @@ async function reactInner(key, opts = {}) {
         }
       }
     }
+  }
+
+  // 记下她刚说的一段：对方敷衍时用来复盘
+  if (!DRY && sentCount > 0) {
+    conv.lastSentText = finalText;
+    conv.lastSentAt = Date.now();
   }
 
   // 主动开口过就记一笔：否则 lastIncomingAt 不变，下次检查她仍然'闲了几个钟头'
@@ -899,6 +940,13 @@ function startSelfApi() {
         }, 100);
         return;
       }
+      // 手动让她复盘一次（主人指出问题后可以直接喂进来）
+      if (u.pathname === '/reflect' && req.method === 'POST') {
+        const body = await readBody();
+        const k = body.key || `private:${cfg.ownerQQ}`;
+        const lesson = await reflect(k, { why: body.why || '主人指出有问题', herText: body.text || '', context: body.context || '' });
+        return json({ ok: Boolean(lesson), lesson });
+      }
       // 手动催一次（调试/兜底用）
       // 让她自己补新闻（也给我们手动用）
       if (u.pathname === '/news/refresh' && req.method === 'POST') {
@@ -969,6 +1017,14 @@ const onebot = new OneBot({
       if (norm.empty) {
         log(`[inbox] ${m.key} 这条没有任何内容，跳过`);
         return;
+      }
+      // 对方只回了一个字/一句话没接住 → 让她回看一次（每半小时最多一次）
+      {
+        const t0 = String(norm.text || '').trim();
+        if (conv.lastSentText && Date.now() - (conv.lastSentAt || 0) < 10 * 60 * 1000) {
+          const perfunctory = t0.length <= 2 || /^(哦|嗯|哦哦|嗯嗯|好|行|好吧|行吧|随便|……|\.{2,}|\?|？|啊|哈)$/.test(t0);
+          if (perfunctory) void reflect(m.key, { why: '对方只回了一个字，没接住', herText: conv.lastSentText, context: t0 });
+        }
       }
       const savedMedia = norm.media.length ? saveIncomingMedia(m.key, m.messageId, norm.media) : [];
       if (norm.media.length) {
