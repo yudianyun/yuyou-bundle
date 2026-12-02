@@ -114,6 +114,29 @@ function loadStoredMedia(refs, ttlMs) {
 }
 
 /** 记一条进来（带 seq），并进未读队列 */
+/** 撤回的话在记忆里降权：它并没有真的说出口 */
+function demoteRecalled(key, text) {
+  const probe = String(text || '').slice(0, 20);
+  if (!probe) return;
+  try {
+    const file = path.join(ROOT, 'data', 'memory.jsonl');
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+    let hit = false;
+    const out = lines.map((line) => {
+      try {
+        const d = JSON.parse(line);
+        if (d.who !== '我' || hit) return line;
+        if (!String(d.text || '').includes(probe)) return line;
+        hit = true;
+        d.importance = 15;
+        d.text = '【撤回过】' + String(d.text || '');
+        return JSON.stringify(d);
+      } catch { return line; }
+    });
+    if (hit) fs.writeFileSync(file, out.join('\n') + '\n', 'utf8');
+  } catch {}
+}
+
 function pushIncoming(conv, msg) {
   conv.unread ??= [];
   // 同一 messageId 只入一次（补历史重放会重复）
@@ -426,6 +449,8 @@ async function reactInner(key, opts = {}) {
     .slice(0, 6);
 
   let sentCount = 0;
+  const recalledTexts = [];   // 本轮被撤回了哪些句
+  let resaid = false;         // 撤回过一次就补说一次，不无限补
   const DRY = cfg.behavior.dryRun !== false && process.env.YUYOU_SEND !== '1';
   if (DRY) {
     log(`[dry-run] 本想发 ${segments.length} 条：${segments.join(' / ').slice(0, 120)}`);
@@ -489,6 +514,31 @@ async function reactInner(key, opts = {}) {
                   const c2 = convOf(key);
                   const hit = [...c2.messages].reverse().find((x) => x.isSelf && String(x.text).includes(seg.slice(0, 20)));
                   if (hit) hit.recalled = true;
+                  recalledTexts.push(seg);
+                  c2.recalled = Array.isArray(c2.recalled) ? c2.recalled : [];
+                  c2.recalled.push({ text: seg, at: Date.now() });
+                  if (c2.recalled.length > 20) c2.recalled.shift();
+                  // 撤回了不能就这么没了：让她换个说法补一句
+                  if (!resaid) {
+                    resaid = true;
+                    try {
+                      const r2 = await dsh.turn(key, '你刚才那句被撤回了（越界了）。换个说法，把想说的意思重新说一遍，别重复原来的字。只说一句。', { media: [] });
+                      const t2 = (typeof r2 === 'string' ? r2 : r2.text || '').trim();
+                      if (t2) {
+                        const clean2 = cfg.guard.humanNoise ? humanize(t2, { typoRate: cfg.guard.typoRate, cutRate: cfg.guard.cutRate }) : t2;
+                        if (clean2.trim()) {
+                          await onebot.send(key, clean2.trim().slice(0, 300));
+                          log(`[resay] 撤回后补说了一句：${clean2.slice(0, 30)}`);
+                        }
+                      }
+                    } catch (e) {
+                      log('[resay] 补说失败：', e?.message ?? e);
+                    }
+                  }
+                  // 撤回过的话在记忆里降权：它没真的说出口
+                  try {
+                    demoteRecalled(key, seg);
+                  } catch {}
                   saveState();
                 }
               }
@@ -528,7 +578,10 @@ async function reactInner(key, opts = {}) {
     try {
       const peerMsg = conv.messages.filter((m) => !m.isSelf).slice(-1)[0];
       if (peerMsg?.text) memory.append({ key, who: peerMsg.from || '对方', text: peerMsg.text, isSelf: false });
-      const memEntry = memory.append({ key, who: '我', text: finalText, isSelf: true });
+      const recents = (conv.recalled || []).filter((r) => Date.now() - r.at < 120000).map((r) => r.text.slice(0, 20));
+      const wasRecalled = recents.some((r) => finalText.includes(r));
+      const memText = wasRecalled ? '【撤回过】' + finalText : finalText;
+      const memEntry = memory.append({ key, who: '我', text: memText, isSelf: true, importance: wasRecalled ? 15 : undefined });
       if (memEntry) artifactsMod.record('memory', 'append', memory.file || '', finalText.slice(0, 60));
     } catch (e) {
       log('[memory] 写入失败：', e?.message ?? e);
@@ -699,7 +752,16 @@ function startSelfApi() {
         if (!hit) return json({ ok: false, error: '没有这句（只能撤最近发过的）' }, 404);
         const ok = await onebot.recall(hit.id);
         log(`[self-recall] 她撤回了：${hit.text.slice(0, 30)} ${ok ? '成功' : '失败'}`);
-        return json({ ok, recalled: hit.text.slice(0, 60) });
+        if (ok) {
+          // 自己撤回的话也算没说过：记忆里降权
+          const c = convOf(key);
+          c.recalled = Array.isArray(c.recalled) ? c.recalled : [];
+          c.recalled.push({ text: hit.text, at: Date.now() });
+          if (c.recalled.length > 20) c.recalled.shift();
+          demoteRecalled(key, hit.text);
+          saveState();
+        }
+        return json({ ok, recalled: hit.text.slice(0, 60), hint: ok ? '撤回了；想接着说就说，不想说也行' : '撤回失败' });
       }
       // 发消息（她自己想发的时候，随时都行）
       if (u.pathname === '/send' && req.method === 'POST') {
