@@ -87,15 +87,17 @@ export class Memory {
     return /面在锅里|锅里有|凉了自己热|给你煮|我昨天吃|我吃过|我剪过|我做过饭|我洗过/.test(String(text || ''));
   }
 
-  append({ key, who, text, isSelf = false }) {
+  append({ key, who, text, isSelf = false, importance }) {
     if (Memory.isContaminated(text)) return null;
+    // 允许调用方直接给权重：撤回过的内容要压低，不能走默认打分
+    const imp = Number.isFinite(Number(importance)) ? Math.max(5, Math.min(95, Number(importance))) : this.scoreImportance(text, { key, isSelf });
     const entry = {
       at: new Date().toISOString(),
       key,
       who,
       text: String(text).slice(0, 200),
       isSelf,
-      importance: this.scoreImportance(text, { key, isSelf }),
+      importance: imp,
       hits: 1,
     };
     try {

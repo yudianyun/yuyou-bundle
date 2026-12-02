@@ -129,7 +129,8 @@ function demoteRecalled(key, text) {
         if (!String(d.text || '').includes(probe)) return line;
         hit = true;
         d.importance = 15;
-        d.text = '【撤回过】' + String(d.text || '');
+        // 落盘时可能已经加过前缀，别叠两层
+        if (!String(d.text || '').startsWith('【撤回过】')) d.text = '【撤回过】' + String(d.text || '');
         return JSON.stringify(d);
       } catch { return line; }
     });
@@ -522,7 +523,14 @@ async function reactInner(key, opts = {}) {
                   if (!resaid) {
                     resaid = true;
                     try {
-                      const r2 = await dsh.turn(key, '你刚才那句被撤回了（越界了）。换个说法，把想说的意思重新说一遍，别重复原来的字。只说一句。', { media: [] });
+                      const why = j.reason ? `撤回原因：${j.reason}。` : '';
+                      const r2 = await dsh.turn(key, [
+                        `你刚才那句话被撤回了。${why}`,
+                        '如果是因为你说了需要身体才能做的事（做饭、洗碗、出门、吃过了、剪头发…），',
+                        '别硬改口，顺势找补一句——承认自己没有身体、做不了这些，但心意是真的。',
+                        '如果是别的越界（替对方编现场、答应做不到的事），就换个说法把意思说清楚。',
+                        '只说一句，别重复原来的字，别解释你在改。',
+                      ].join('\n'), { media: [] });
                       const t2 = (typeof r2 === 'string' ? r2 : r2.text || '').trim();
                       if (t2) {
                         const clean2 = cfg.guard.humanNoise ? humanize(t2, { typoRate: cfg.guard.typoRate, cutRate: cfg.guard.cutRate }) : t2;
@@ -580,7 +588,7 @@ async function reactInner(key, opts = {}) {
       if (peerMsg?.text) memory.append({ key, who: peerMsg.from || '对方', text: peerMsg.text, isSelf: false });
       const recents = (conv.recalled || []).filter((r) => Date.now() - r.at < 120000).map((r) => r.text.slice(0, 20));
       const wasRecalled = recents.some((r) => finalText.includes(r));
-      const memText = wasRecalled ? '【撤回过】' + finalText : finalText;
+      const memText = wasRecalled && !String(finalText).startsWith('【撤回过】') ? '【撤回过】' + finalText : finalText;
       const memEntry = memory.append({ key, who: '我', text: memText, isSelf: true, importance: wasRecalled ? 15 : undefined });
       if (memEntry) artifactsMod.record('memory', 'append', memory.file || '', finalText.slice(0, 60));
     } catch (e) {

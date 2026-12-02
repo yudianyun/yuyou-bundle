@@ -53,7 +53,18 @@ export async function judge(text, { timeoutMs = 15000 } = {}) {
   if (!key) return { ok: true, failed: true };
 
   try {
-    const res = await fetch('https://api.deepseek.com/chat/completions', {
+    // 一次性测试开关：放这个文件就会让下一次判定故意失败，用来验证"撤回→补说"整条路径
+  try {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const flag = path.join(path.dirname(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1')), 'data', '_judge_test_force');
+    if (fs.existsSync(flag)) {
+      fs.unlinkSync(flag);
+      return { ok: false, code: 'TEST', reason: '没有身体' };
+    }
+  } catch {}
+
+  const res = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       body: JSON.stringify({
