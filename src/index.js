@@ -358,6 +358,34 @@ async function reactInner(key, opts = {}) {
       const row = ledger.record({ key, turn: Date.now(), usage });
       if (row) log(`[ledger] 这一轮 ${row.b.cacheHit + row.b.cacheMiss + row.b.output} token，¥${row.cny}`);
     }
+
+    // 发之前自查一次：她最容易犯的毛病是把别人的话当自己的判断。
+    // 这一步只在她用的是"别人的事/新闻"话题时做，省 token。
+    const topicNow = String((prompt._lastTopics && prompt._lastTopics.chat) || '');
+    if (cfg.behavior.selfReview !== false && /别人的事|新闻/.test(topicNow) && reply) {
+      try {
+        const rv = await dsh.turn(key, [
+          '你刚要发出去的是这几段：',
+          String(reply).slice(0, 600),
+          '',
+          '发之前自己看一遍，只查两件事：',
+          '1. 有没有哪句只是把评论区/帖子里的话复述了一遍，却当成我自己的看法？',
+          '2. 有没有没交代背景就冒出来的片段（对方不知道前面发生了什么）？',
+          '有问题就改好，直接给改完的整段；没问题就原样给我。不要解释。',
+        ].join('\n'), { media: [] });
+        const rvText = (typeof rv === 'string' ? rv : rv.text || '').trim();
+        if (rvText.length > 5 && rvText.length < 1200) {
+          if (rvText !== String(reply).trim()) {
+            log(`[self-review] 她自己改了：${rvText.slice(0, 40)}`);
+            reply = rvText;
+          } else {
+            log('[self-review] 她看过了，没问题');
+          }
+        }
+      } catch (e) {
+        log('[self-review] 跳过：', e?.message ?? e);
+      }
+    }
   } catch (e) {
     log('[dsh 失败]', e?.message ?? e);
     conv.pendingMedia = [];          // 失败就丢掉，别留到下一轮重复传
