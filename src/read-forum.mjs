@@ -410,6 +410,17 @@ async function main() {
         ? `【别人的事·贴吧·${sc.topic}】`
         : `【别人的事·B站·${String(sc.video || sc.topic).slice(0, 16)}】`;
       memory.append({ key: `private:${cfg.ownerQQ}`, who: '想聊', text: `${tag}${t.want}`, isSelf: false, importance: 60 });
+      // 记住这条话题的原文地址：她说起来时可以顺手贴
+      if (sc.url) {
+        try {
+          const mapFile = path.join(ROOT, 'data', 'topic-sources.json');
+          const m = fs.existsSync(mapFile) ? JSON.parse(fs.readFileSync(mapFile, 'utf8')) : {};
+          m[t.want.slice(0, 24)] = sc.url;
+          const keys = Object.keys(m);
+          if (keys.length > 400) for (const k of keys.slice(0, keys.length - 400)) delete m[k];
+          fs.writeFileSync(mapFile, JSON.stringify(m, null, 1), 'utf8');
+        } catch {}
+      }
       added += 1;
       if (t.ask) {
         memory.append({ key: `private:${cfg.ownerQQ}`, who: '想问', text: `${tag}想问：${t.ask}`, isSelf: false, importance: 55 });

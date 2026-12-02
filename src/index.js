@@ -630,6 +630,20 @@ async function reactInner(key, opts = {}) {
   // 主动开口过就记一笔：否则 lastIncomingAt 不变，下次检查她仍然'闲了几个钟头'
   if (opts.proactive && !DRY && sentCount > 0) conv.lastProactiveAt = Date.now();
 
+  // 提了那个话题就必须把出处贴上：她可以决定说不说，但不能说了又不给出处
+  if (!DRY && prompt._lastTopicSource && !finalText.includes(prompt._lastTopicSource)) {
+    try {
+      const usedTopic = prompt._lastTopics && topicsMod.markReply(finalText, prompt._lastTopics).length > 0;
+      if (usedTopic) {
+        await onebot.send(key, `出处：${prompt._lastTopicSource}`);
+        log(`[link] 补上出处：${prompt._lastTopicSource}`);
+      }
+    } catch (e) {
+      log('[link] 贴出处失败：', e?.message ?? e);
+    }
+  }
+  prompt._lastTopicSource = '';
+
   // 她这一轮如果聊到了话题池里的东西，给那条话题记一功
   if (prompt._lastTopics) {
     const hits = topicsMod.markReply(finalText, prompt._lastTopics);

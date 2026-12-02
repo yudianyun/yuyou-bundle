@@ -73,7 +73,18 @@ export class PromptBuilder {
       const ask = askRaw && askRaw !== chatRaw ? slim(askRaw) : '';
       if (!chat && !ask) return null;
       this._lastTopics = { chat, ask };   // 留给桥接判断'她到底聊起来没有'
-      return { chat, ask };
+      // 这条话题的原文地址（她说起来时可以顺手贴给他）
+      let src = '';
+      try {
+        const mapFile = path.join(this.root, 'data', 'topic-sources.json');
+        if (fs.existsSync(mapFile) && chatRaw) {
+          const m = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+          const hitKey = Object.keys(m).find((k) => chatRaw.includes(k));
+          if (hitKey) src = m[hitKey];
+        }
+      } catch {}
+      this._lastTopicSource = src;
+      return { chat, ask, src };
     } catch {
       return null;
     }
@@ -286,6 +297,7 @@ export class PromptBuilder {
         const lines = [];
         if (pending.chat) lines.push(`想接着说：${pending.chat}`);
         if (pending.ask) lines.push(`想问的：${pending.ask}`);
+        if (pending.src) lines.push(`原文出处：${pending.src}（提到这件事就必须把这条贴上，不能只说不给出处）`);
         if (lines.length) parts.push(`【心里搁着的】\n${lines.join('\n')}`);
       }
       if (pending && (pending.chat || pending.ask)) {
