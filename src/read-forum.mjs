@@ -164,26 +164,39 @@ function loadLibrary() {
   const batch = [];
   for (const f of files) {
     const topic = f.replace(/^tieba-\d{4}-\d{2}-\d{2}-/, '').replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.jsonl$/, '');
-    const comments = [];
-    let video = '', url = '', kind = 'daily';
+    // 一个文件里可能混着好几个帖子的楼层。必须按"帖子"分组，
+    // 否则场景的 URL 取的是第一条帖，内容却可能来自另一条——链接和内容对不上。
+    const groups = new Map();
     for (const line of fs.readFileSync(path.join(RAW_DIR, f), 'utf8').split(/\r?\n/)) {
       if (!line.trim()) continue;
-      try {
-        const d = JSON.parse(line);
-        // B站格式有 video/url；贴吧格式有 forum/title/tid
-        video = video || d.video || d.title || '';
-        url = url || d.url || (d.tid ? `https://tieba.baidu.com/p/${d.tid}` : '');
-        kind = d.kind || (d.source === 'tieba' ? 'daily' : kind);
-        if (d.text) comments.push({ text: d.text, like: Number(d.like) || 0 });
-      } catch {}
+      let d;
+      try { d = JSON.parse(line); } catch { continue; }
+      if (!d.text) continue;
+      const key = String(d.tid || d.url || d.video || d.title || topic);
+      if (!groups.has(key)) {
+        groups.set(key, {
+          topic,
+          kind: d.kind || (d.source === 'tieba' ? 'daily' : 'daily'),
+          video: d.video || d.title || '',
+          url: d.url || (d.tid ? `https://tieba.baidu.com/p/${d.tid}` : ''),
+          comments: [],
+        });
+      }
+      groups.get(key).comments.push({ text: d.text, like: Number(d.like) || 0 });
     }
-    if (comments.length) batch.push({ topic, kind, video, url, comments });
+    for (const g of groups.values()) if (g.comments.length) batch.push(g);
   }
   return batch;
 }
 
 function corpusText(batch, kind, budget = 9000) {
-  const use = (kind ? batch.filter((b) => b.kind === kind) : batch).filter((b) => b.comments.length);
+  // 打乱顺序：不打乱的话，采样永远从文件开头取，贴吧的几千条根本轮不到
+  const base = (kind ? batch.filter((b) => b.kind === kind) : batch).filter((b) => b.comments.length);
+  const use = [...base];
+  for (let i = use.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [use[i], use[j]] = [use[j], use[i]];
+  }
   if (!use.length) return '';
   // 跨场景轮转采样：每个场景一轮取一条，直到字数用完
   // （直接截断会让前面几个吧把预算吃光）
@@ -210,7 +223,8 @@ function corpusText(batch, kind, budget = 9000) {
     if (!progressed) break;
     round += 1;
   }
-  return out.filter(Boolean).map((b) => `${b.head}\n${b.lines.join('\n')}`).join('\n\n');
+  const text = out.filter(Boolean).map((b) => `${b.head}\n${b.lines.join('\n')}`).join('\n\n');
+  return { text, order: use };
 }
 
 async function main() {
@@ -259,7 +273,7 @@ async function main() {
   const talkPrompt = [
     '下面是我从评论区抄来的真人对话。他们互不相识，就是随口聊。',
     '',
-    corpusText(batch, null, 9000),
+    corpusText(batch, null, 9000).text,
     '',
     '读完用我自己的话总结：真人是怎么说话的。12~15 条，要能直接照做，分三组：',
     '  一、开场怎么说',
@@ -280,7 +294,7 @@ async function main() {
   const stylePrompt = [
     '下面是我抄来的真人评论。别总结道理，我要的是"说话方式"。',
     '',
-    corpusText(batch, null, 7000),
+    corpusText(batch, null, 7000).text,
     '',
     '从里面挑 10 句最像真人随口说出来的话，**原样抄下来，一个字都别改**。每句后面写一句：这句为什么像真人（是说到了具体的东西，还是短、还是没头没尾、还是语气）。',
     '',
@@ -299,7 +313,7 @@ async function main() {
     const cPrompt = [
       '下面是人在难受时，别人在评论区回他的话。',
       '',
-      corpusText(batch, 'comfort', 6000),
+      corpusText(batch, 'comfort', 6000).text,
       '',
       '读完用我自己的话总结：这种时候该怎么开口、怎么接、绝不能说什么。10~14 条。',
       '不抄原句；每条要能指着某个场景；用我自己的口吻。',
@@ -358,11 +372,12 @@ async function main() {
 
   // 4) 从这批场景里长出新话题：语料不只用来说话，也用来找由头
   let topics = [];
+  let topicOrder = [];
   try {
     const tPrompt = [
       '下面是真人聊天的场景。别总结，从里面挑 10 件事，写成我以后想跟人聊的由头。',
       '',
-      corpusText(batch, null, 5000),
+      (() => { const t = corpusText(batch, null, 5000); topicOrder = t.order; return t.text; })(),
       '',
       '对每一件，写三行：',
       '  背景：交代清楚这是谁、什么处境、发生了什么、结果怎样（≤60 字，让没看过的人也听得懂）',
@@ -404,7 +419,7 @@ async function main() {
     const scenes = batch;
     let added = 0;
     for (const t of topics) {
-      const sc = scenes[Number(t.i) - 1];
+      const sc = topicOrder[Number(t.i) - 1] || scenes[Number(t.i) - 1];
       if (!sc || !t.want) continue;
       // 明确标成"别人身上看到的事"，她才知道不能认领成自己的经历
       const tag = sc.url && sc.url.includes('tieba')
