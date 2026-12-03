@@ -69,20 +69,18 @@ export class PromptBuilder {
       const mine = rows.filter((r) => r.who !== '我');
       const chatRaw = pickFromMemory(mine, { layers: TOPIC_LAYERS.chat });
       const askRaw = pickFromMemory(mine, { layers: TOPIC_LAYERS.ask });
+      // 链接写在记忆文本开头 [https://…]，这里取出来单独用
+      const takeLink = (raw) => {
+        const m = String(raw || '').match(/^\[(https?:\/\/[^\]]+)\]/);
+        return m ? m[1] : '';
+      };
+      const linkOfChat = takeLink(chatRaw);
       const chat = chatRaw ? slim(chatRaw) : '';
       const ask = askRaw && askRaw !== chatRaw ? slim(askRaw) : '';
       if (!chat && !ask) return null;
       this._lastTopics = { chat, ask };   // 留给桥接判断'她到底聊起来没有'
       // 这条话题的原文地址（她说起来时可以顺手贴给他）
-      let src = '';
-      try {
-        const mapFile = path.join(this.root, 'data', 'topic-sources.json');
-        if (fs.existsSync(mapFile) && chatRaw) {
-          const m = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
-          const hitKey = Object.keys(m).find((k) => chatRaw.includes(k));
-          if (hitKey) src = m[hitKey];
-        }
-      } catch {}
+      const src = linkOfChat;
       this._lastTopicSource = src;
       return { chat, ask, src };
     } catch {

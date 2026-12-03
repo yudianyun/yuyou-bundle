@@ -287,7 +287,7 @@ async function main() {
   const topicsOnly = Boolean(args['topics-only']);
   if (topicsOnly) console.log('（只补话题，不重写总结）');
   const r1 = topicsOnly ? { text: '' } : await dsh.turn(`forum:talk:${Math.floor(Date.now() / 1000)}`, talkPrompt, { timeoutMs: 240000 });
-  const talk = String(r1.text || r1).trim();
+  const talk = topicsOnly ? '' : String(r1.text || r1).trim();
 
   // 2) 说话方式：挑原句 + 长度节奏（不抽象成原则）
   const stats = styleStats(batch);
@@ -385,7 +385,8 @@ async function main() {
       '  想问：可以拿去问别人的一句（≤30 字，具体，别空泛）',
       '',
       '每条前面标出来源，比如【贴吧·失恋】或【B站·视频标题】。',
-      '只要 JSON 数组：[{"i":序号,"bg":"","want":"","ask":""}]',
+      '只要 JSON 数组：[{"i":场景编号,"bg":"","want":"","ask":""}]。',
+      '注意：i 必须抄上面【场景 N】里的那个 N，不是你列的条目序号。',
     ].join('\n');
     const rt = await dsh.turn(`forum:topics:${Math.floor(Date.now() / 1000) + 3}`, tPrompt, { timeoutMs: 240000 });
     const txt = String(rt.text || rt);
@@ -415,18 +416,58 @@ async function main() {
     console.log('[forum] 清旧总结失败：' + (e.message || e));
   }
 
+  /** 这条话题在它标注的语料里站得住吗：背景里说的东西，原文里得找得到 */
+  function grounded(sc, bg, want) {
+    if (!sc || !sc.comments || !sc.comments.length) return false;
+    // 标题也算原文的一部分：很多话题就是从标题长出来的，只比楼层会误判
+    const src = [sc.video, sc.topic, ...sc.comments.map((c) => c.text)].join('');
+    const probe = String(bg || '') + String(want || '');
+    const grams = new Set();
+    const chars = probe.replace(/[^\u4e00-\u9fa5]/g, '');
+    for (let i = 0; i < chars.length - 1; i += 1) grams.add(chars.slice(i, i + 2));
+    if (!grams.size) return false;
+    let hit = 0;
+    for (const g of grams) if (src.includes(g)) hit += 1;
+    const ratio = hit / grams.size;
+    // 背景通常是转述，字面重合不会高。0.3 是"确实指向这段语料"的下限
+    return { ok: ratio >= 0.25, ratio: Number(ratio.toFixed(2)) };
+  }
+
+  const log2 = (m) => console.log(m);
   if (Array.isArray(topics) && topics.length) {
     const scenes = batch;
     let added = 0;
     for (const t of topics) {
-      const sc = topicOrder[Number(t.i) - 1] || scenes[Number(t.i) - 1];
+      let sc = topicOrder[Number(t.i) - 1] || scenes[Number(t.i) - 1];
       if (!sc || !t.want) continue;
+      let gv = grounded(sc, t.bg, t.want);
+      // 编号对不上就按内容重新找：模型常把它自己列的序号当成场景编号
+      if (!gv.ok) {
+        let best = null;
+        let bestRatio = 0;
+        const pool = (topicOrder.length ? topicOrder : scenes).slice(0, 1200);
+        for (const cand of pool) {
+          const r = grounded(cand, t.bg, t.want);
+          if (r.ratio > bestRatio) { bestRatio = r.ratio; best = cand; }
+        }
+        if (best && bestRatio >= 0.5) {
+          sc = best;
+          gv = { ok: true, ratio: bestRatio };
+          log2(`[topic] 编号对不上，按内容找回来了（重合 ${bestRatio.toFixed(2)}）`);
+        }
+      }
+      if (!gv.ok) {
+        log2(`[topic] 丢掉（重合 ${gv.ratio}）bg=${String(t.bg || t.want).slice(0, 22)} | 取到的场景=${String(sc.video || sc.topic).slice(0, 22)} | 楼层 ${sc.comments.length}`);
+        continue;
+      }
       // 明确标成"别人身上看到的事"，她才知道不能认领成自己的经历
       const tag = sc.url && sc.url.includes('tieba')
         ? `【别人的事·贴吧·${sc.topic}】`
         : `【别人的事·B站·${String(sc.video || sc.topic).slice(0, 16)}】`;
-      const bg = t.bg ? `${t.bg}；` : '';
-      memory.append({ key: `private:${cfg.ownerQQ}`, who: '想聊', text: `${tag}${bg}我想说：${t.want}`, isSelf: false, importance: 60 });
+      const bg = t.bg ? `${String(t.bg).replace(/^【[^】]*】/, '')}；` : '';
+      // 链接直接写进记忆文本开头：跟内容绑在一起，不再依赖第二张映射表
+      const link = sc.url ? `[${sc.url}]` : '';
+      memory.append({ key: `private:${cfg.ownerQQ}`, who: '想聊', text: `${link}${tag}${bg}我想说：${t.want}`, isSelf: false, importance: 60 });
       // 记住这条话题的原文地址：她说起来时可以顺手贴
       if (sc.url) {
         try {
